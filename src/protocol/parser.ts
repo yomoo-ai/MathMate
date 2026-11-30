@@ -12,6 +12,7 @@
 import type { Scene } from './scene';
 import { resolveScene } from './resolve';
 import { parseJsonLoose } from './jsonRepair';
+import { expandTemplate2D } from './templates';
 
 export type ParseResult =
   | { ok: true; scene: Scene }
@@ -41,6 +42,28 @@ export function parseScene(input: string): ParseResult {
 
   if (typeof data !== 'object' || data === null || Array.isArray(data)) {
     return { ok: false, errors: ['顶层必须是一个 JSON 对象'] };
+  }
+
+  // ---- 图形模板：先展开，再走统一校验 ----
+  // 模型只声明"这是三角形/圆"和标签数值，坐标由 templates.ts 程序算；
+  // 展开失败的错误是致命的（图都搭不起来），直接打回，不继续往下走。
+  if (data.template !== undefined) {
+    const t = expandTemplate2D(data.template, data.objects);
+    if (t.errors.length > 0) {
+      return {
+        ok: false,
+        errors: t.errors.map((s) => `template：${s}`),
+      };
+    }
+    // 模板对象排前面（顶点/骨架先出现），模型自己的对象追加在后——
+    // 它们可以引用模板 id（"from": "A"），后续 resolveScene 照常展开
+    data.objects = [...t.objects, ...(Array.isArray(data.objects) ? data.objects : [])];
+    data.constraints = [
+      ...t.constraints,
+      ...(Array.isArray(data.constraints) ? data.constraints : []),
+    ];
+    // 模型没写 view 就用模板算好的（按生成对象的包围盒 + 30% 边距）
+    if (!data.view) data.view = t.view;
   }
 
   // meta

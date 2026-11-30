@@ -12,6 +12,7 @@ import type { Scene3D, Scene3DObject } from './scene3d';
 import { resolveScene3D } from './resolve3d';
 import { parseJsonLoose } from './jsonRepair';
 import { normalizeExpr, splitTopLevel } from './expr';
+import { expandTemplate3D } from './templates';
 
 export type ParseResult3D =
   | { ok: true; scene: Scene3D }
@@ -83,6 +84,24 @@ export function parseScene3D(input: string): ParseResult3D {
   }
   if (typeof data !== 'object' || data === null || Array.isArray(data)) {
     return { ok: false, errors: ['顶层必须是一个 JSON 对象'] };
+  }
+
+  // ---- 图形模板：先展开，再走统一校验（与 2D 的 parser.ts 同一套约定）----
+  // 正方体 8 个顶点、正四面体的 √(2/3) 高，模型手写是重灾区；
+  // 模板展开后模型自己的 point3/edge3/section3 照常追加，可引用模板 id。
+  if (data.template !== undefined) {
+    const t = expandTemplate3D(data.template, data.objects);
+    if (t.errors.length > 0) {
+      return {
+        ok: false,
+        errors: t.errors.map((s) => `template：${s}`),
+      };
+    }
+    data.objects = [...t.objects, ...(Array.isArray(data.objects) ? data.objects : [])];
+    data.constraints = [
+      ...t.constraints,
+      ...(Array.isArray(data.constraints) ? data.constraints : []),
+    ];
   }
 
   if (!data.meta || typeof data.meta.title !== 'string') {

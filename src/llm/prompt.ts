@@ -53,6 +53,7 @@ export function buildSystemPrompt(): string {
   "view":   { "xMin": number, "xMax": number, "yMin": number, "yMax": number },
   "params": [ { "name": string, "label": string, "min": number, "max": number, "step": number, "value": number, "slider"?: boolean } ],
   "objects": [ 场景对象，见下 ],
+  "template"?: 图形模板（见下方【图形模板·优先使用】），写了它骨架坐标由程序算
   "readouts"?: [ { "label": string, "expr": string, "unit"?: string } ],
   "steps"?: [ { "title": string, "text": string, "highlight"?: [对象id...], "reveal"?: [对象id...] } ],
   "constraints"?: [ 几何关系声明，见下方【constraints 约束段】 ]
@@ -174,6 +175,48 @@ label 必须简短（≤10 个字符，如 "A"、"sin x"、"对称轴"）；坐�
 - {"type":"on-curve","p":"P","curve":"ellipse"}                     P 在曲线 ellipse 上（曲线题专用）
   程序真的去算"P 到曲线的最短距离"，超过容差就打回。curve 写曲线对象的 id。
   曲线上的点请用 derive 的 curve-point 生成，位置天然正确；这条约束用来把"点该在这条曲线上"这个题意钉死
+
+【图形模板·优先使用】如果题目图形是下面几种高频形状，**必须用 template**，不要手写坐标——
+模板的坐标由程序用三角函数硬算，第一次就全对；你手写的坐标经常差一点点，
+体检器会打回重试（慢、费钱）。写法：场景顶层加 "template" 字段，objects 里只放模板没有的东西
+（模型自己的派生点、额外线段——直接引用模板生成的 id，如 "from": "A"）：
+
+① 三角形（解三角形 / 角平分线 / 垂足 / 中线类题的骨架）：
+  "template": {
+    "kind": "triangle",
+    "angles": { "A": 30, "B": 90 },      // 题面把角推出来后填这里（至少两个角，度）；
+                                         // 三边都已知时改用 "sides": { "AB":3, "BC":4, "CA":5 }
+    "side": { "AB": 10 },                // 题面给的已知边（定缩放）；没给可省（默认 AB=6）
+    "labels": ["A","B","C"],             // 可省，默认 A/B/C
+    "plugins": [                          // 边上的特殊点，坐标程序算：
+      { "kind":"foot",     "id":"D", "vertex":"A", "side":"BC" },          // A 到 BC 的垂足（自动画 AD、登记 perp）
+      { "kind":"bisector", "id":"E", "vertex":"A", "side":"BC" },          // ∠A 平分线交 BC 于 E（自动画 AE、登记角平分线约束）
+      { "kind":"midpoint", "id":"M", "a":"B", "b":"C", "vertex":"A" },     // BC 中点；vertex 给了就画中线 AM
+      { "kind":"section",  "id":"D", "a":"B", "b":"C", "t":"1/3" }         // BC 上的定比分点（BD:DC=1:2）
+    ]
+  }
+  三个角的 angle-value 约束、插件点的垂直/平分/中点约束全部自动登记，你不用重写；
+  view 不写会自动按图形算。三角形本体、插件连线（dashed 由插件的 "dashed":true 控制）都自动画好。
+
+② 圆（切线长 / 圆周角类题的骨架）：
+  "template": {
+    "kind": "circle",
+    "radius": 3,                          // 可省，默认 3；题面给半径就填
+    "center": "O",                        // 可省；圆心位置 centerAt 默认原点
+    "plugins": [
+      { "kind":"tangent", "from":"P", "points":["A","B"], "dist":5, "chord":true }
+      // 外点 P（距圆心 dist，默认 2r，必须大于 radius），切点 A/B 程序算，
+      // 自动画 PA/PB 并登记 on-curve；chord:true 顺带画虚线弦 AB
+      { "kind":"point-on", "id":"C", "angle": 60 }
+      // 圆上一点，angle 是方位角（度，从圆心看 +x 轴逆时针）
+    ]
+  }
+  半径 OA/OB、圆周角连线这类你自己的线段，直接在 objects 里写 segment（"from":"O","to":"A"）。
+
+③ 模板没覆盖的图形（四边形不规则摆放、复合图形等）才走手写坐标 + 下方【构造配方】。
+④ steps / readouts / 你自己的 constraints 照常写——highlight 直接用模板 id（顶点 "A"、
+   插件点 "D"、插件画的线段 "AD"）；对模板已登记的约束不要重复登记。
+⑤ 拿不准模板字段就宁可不写 template（走老路），不要猜字段名。
 
 【构造配方·直角三角形 + 角平分线 + 垂足】这类题反复出现，按下面的写法坐标必然自洽：
 - 直角顶点 C 放原点：C=[0,0]、A=[0,a]、B=[b,0]（a、b 是参数）→ ∠C=90° 自动成立；

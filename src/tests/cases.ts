@@ -787,6 +787,97 @@ export const CASES: TestCase[] = [
     },
     expect: { kind: 'fail', match: '没有这个 id' },
   },
+
+  /* ---------------- 图形模板（template → 程序算坐标） ----------------
+   * 模板命中的图，坐标由 templates.ts 用三角函数硬算，
+   * 期望是"第一次就全过体检"——这正是模板存在的意义。
+   * 期望值手工用正弦定理 / 角平分线定理 / 中线公式独立推过。 */
+  {
+    name: '模板·三角形：50/60/70 定形 + 垂足/角平分线/中线三插件',
+    why:
+      '手写三角形坐标是体检打回重试的最大来源（角度差几度、垂足算偏）。' +
+      '模板展开后三个角、三条插件线段的量必须和教科书公式一致，且体检零错误。',
+    gate: '综合',
+    scene: {
+      meta: { title: '解三角形' },
+      visual: 'figure',
+      params: [],
+      template: {
+        kind: 'triangle',
+        angles: { A: 50, B: 60, C: 70 },
+        side: { AB: 10 },
+        labels: ['A', 'B', 'C'],
+        plugins: [
+          { kind: 'foot', id: 'D', vertex: 'A', side: 'BC' },
+          { kind: 'bisector', id: 'E', vertex: 'A', side: 'BC' },
+          { kind: 'midpoint', id: 'M', a: 'B', b: 'C', vertex: 'A' },
+        ],
+      },
+      readouts: [
+        { label: 'AD', expr: 'dist(A,D)' },
+        { label: 'AE', expr: 'dist(A,E)' },
+        { label: 'AM', expr: 'dist(A,M)' },
+      ],
+      objects: [],
+    },
+    // AD = AB·sinB = 10·sin60°；AE = 2bc·cos25°/(b+c)；AM = ½√(2b²+2c²−a²)
+    expect: { kind: 'pass', readouts: { AD: '8.66', AE: '8.69', AM: '8.71' } },
+  },
+  {
+    name: '模板·圆 + 切线：切点/切线长程序算',
+    why:
+      '切线题的切点坐标模型手写必偏（acos(3/5) 这种它算不准）。' +
+      '模板按 θ=acos(r/d) 定切点，切线长必须正好等于 √(d²−r²)=4。',
+    gate: '综合',
+    scene: {
+      meta: { title: '切线长' },
+      visual: 'figure',
+      params: [],
+      template: {
+        kind: 'circle',
+        radius: 3,
+        center: 'O',
+        plugins: [
+          { kind: 'tangent', from: 'P', points: ['A', 'B'], dist: 5, chord: true },
+          { kind: 'point-on', id: 'C', angle: 210 },
+        ],
+      },
+      readouts: [
+        { label: 'PA', expr: 'dist(P,A)' },
+        { label: 'OP', expr: 'dist(O,P)' },
+      ],
+      objects: [],
+    },
+    expect: { kind: 'pass', readouts: { PA: '4.00', OP: '5.00' } },
+  },
+  {
+    name: '【应拦】模板：三个角加起来不是 180°',
+    why:
+      '题面读数错时模板必须直接打回并报出实测和（比如 240°），' +
+      '不能静默展开一张角度自相矛盾的图。',
+    gate: '格式关',
+    scene: {
+      meta: { title: '角和错' },
+      params: [],
+      template: { kind: 'triangle', angles: { A: 80, B: 80, C: 80 } },
+      objects: [],
+    },
+    expect: { kind: 'fail', match: '180°' },
+  },
+  {
+    name: '【应拦】模板：objects 和模板生成的顶点 id 重名',
+    why:
+      '模板已经生成顶点 A 了，模型再定义一个 id:"A" 的对象会让场景出现两个 A——' +
+      '必须点名撞了哪个 id，并告诉模型"引用直接写 id，不要重复定义"。',
+    gate: '格式关',
+    scene: {
+      meta: { title: 'id 撞车' },
+      params: [],
+      template: { kind: 'triangle', angles: { A: 50, B: 60 } },
+      objects: [{ type: 'point', id: 'A', at: [1, 1] }],
+    },
+    expect: { kind: 'fail', match: '重名' },
+  },
 ];
 
 /* ================================================================
@@ -1709,5 +1800,93 @@ export const CASES_3D: TestCase3D[] = [
       ],
     },
     expect: { kind: 'fail', match: 'vertices' },
+  },
+
+  /* ---------------- 3D 图形模板 ---------------- */
+  {
+    name: '模板·正方体：8 顶点/12 棱/6 面 + 中点派生照常工作',
+    why:
+      '手写正方体顶点是 3D 事故重灾区（漏 z、两点重合）。模板展开后顶点/棱/面齐全、' +
+      '垂直等长约束由体检复核，模型自己的 derive 直接引用模板 id 也必须照常解析。',
+    gate: '综合',
+    scene: {
+      space: '3d',
+      meta: { title: '正方体模板' },
+      params: [],
+      template: { kind: 'cube', size: 2 },
+      objects: [
+        {
+          type: 'point3',
+          id: 'M',
+          label: 'M',
+          derive: { kind: 'midpoint', a: 'A', b: 'C1' },
+        },
+      ],
+      readouts: [
+        { label: 'AB', expr: 'dist3(A,B)' },
+        { label: 'AC₁（体对角线）', expr: 'dist3(A,C1)' },
+        { label: 'AM', expr: 'dist3(A,M)' },
+      ],
+    },
+    // 棱长 2；体对角线 2√3；M 是 AC₁ 中点 → AM = √3
+    expect: { kind: 'pass', readouts: { AB: '2.00', 'AC₁（体对角线）': '3.46', AM: '1.73' } },
+  },
+  {
+    name: '模板·正四面体：棱长全等 + 重心/高读数',
+    why:
+      '正四面体的 √(2/3) 高和重心坐标手写必错，模板按定义硬算；' +
+      '六棱全等由 equal-length 约束复核——"正"字是程序保证的，不是模型口头保证的。',
+    gate: '综合',
+    scene: {
+      space: '3d',
+      meta: { title: '正四面体模板' },
+      params: [],
+      template: { kind: 'tetrahedron', size: 2, labels: ['A', 'B', 'C', 'S'] },
+      objects: [
+        {
+          type: 'point3',
+          id: 'G',
+          label: 'G',
+          derive: { kind: 'centroid', points: ['A', 'B', 'C'] },
+        },
+      ],
+      readouts: [
+        { label: 'SA', expr: 'dist3(S,A)' },
+        { label: 'S△ABC', expr: 'area3(A,B,C)' },
+        { label: 'SG', expr: 'dist3(S,G)' },
+      ],
+    },
+    // SA = 2；底面积 = √3/4·2² = √3 ≈ 1.73；高 = 2√(2/3) ≈ 1.63
+    expect: { kind: 'pass', readouts: { SA: '2.00', 'S△ABC': '1.73', SG: '1.63' } },
+  },
+  {
+    name: '【应拦】3D 模板：未知 kind（prism 不存在）',
+    why:
+      '模板 kinds 是白名单，写 "prism"（暂未实现）必须报出可选值让模型改，' +
+      '不能静默忽略然后让模型以为棱柱生成成功了。',
+    gate: '格式关',
+    scene: {
+      space: '3d',
+      meta: { title: '未知模板' },
+      params: [],
+      template: { kind: 'prism', size: 2 },
+      objects: [],
+    },
+    expect: { kind: 'fail', match: 'cube / tetrahedron' },
+  },
+  {
+    name: '【应拦】3D 模板：objects 里重复定义模板顶点',
+    why:
+      '模板已生成顶点 A，模型又写一个 id:"A" 的 point3——两个 A 无法取舍，' +
+      '报错要指引"直接引用 id"。',
+    gate: '格式关',
+    scene: {
+      space: '3d',
+      meta: { title: '顶点撞车' },
+      params: [],
+      template: { kind: 'cube', size: 2 },
+      objects: [{ type: 'point3', id: 'A', at: [0, 0, 0] }],
+    },
+    expect: { kind: 'fail', match: '重名' },
   },
 ];

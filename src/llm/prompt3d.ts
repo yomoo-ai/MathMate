@@ -138,6 +138,7 @@ export function buildSystemPrompt3D(): string {
   "camera"?: { "azimuth": number, "elevation": number, "fov"?: number },
   "axes"?: boolean,
   "objects": [ 场景对象，见下 ],
+  "template"?: 图形模板（见下方【图形模板·优先使用】），写了它顶点/棱/面由程序生成
   "readouts"?: [ { "label": string, "expr": string, "unit"?: string } ],
   "steps"?: [ { "title": string, "text": string, "highlight"?: [对象id...], "reveal"?: [对象id...] } ],
   "constraints"?: [ 立体关系声明，见下方【constraints 约束段】 ],
@@ -210,6 +211,23 @@ radius 是一段数字或表达式（"r"、"a/2"），**不是坐标**。
 - 不要手写折后坐标（"at":"-0.5, 0.866, 1.732" 这种）——一定用 derive fold；
 - 不要同时用 section3：点一动，截面就得重算，折起动画会被停用；
 - 不要同时用圆柱/圆锥/球：同理，曲面体的轮廓每帧按视角重算，点一动就画歪。
+
+【图形模板·优先使用】如果立体图形是下面两种，**必须用 template**，不要手写 8 个顶点——
+手写正方体顶点是最容易翻车的地方（8 个 z 忘了给、两个顶点写重了），模板的坐标由程序算，第一次就全对：
+
+① 正方体 / 长方体：
+  "template": { "kind": "cube", "size": 2, "labels": { "bottom": ["A","B","C","D"], "top": ["A1","B1","C1","D1"] } }
+  size 可省（默认 2）；labels 可省（默认 ABCD / A₁B₁C₁D₁）。程序生成 8 顶点、12 条棱、6 个面，
+  棱 id 用两端点拼接（"AB"、"AA1"），面 id 用四顶点拼接（"faceABCD"）——steps 的 highlight 直接写这些 id。
+  顶点/棱/面**不要再在 objects 里重复定义**；你的截面（section3）、中点/垂足（derive）、
+  额外辅助线照常写，直接引用模板 id，如 {"type":"point3","id":"M","derive":{"kind":"midpoint","a":"A","b":"C1"}}。
+
+② 正四面体：
+  "template": { "kind": "tetrahedron", "size": 2, "labels": ["A","B","C","S"] }
+  labels 可省（底面 A/B/C、顶点 S）；六条棱全等、底面正三角形都由程序保证，棱/面 id 规则同上。
+
+③ 其他立体图形（棱锥、棱柱、复合体）照旧手写坐标 + 下方配方；拿不准模板字段就宁可不用 template，
+   不要猜字段名。
 
 【假设点：存在性问题的 P 可以不画】
 "是否存在点 P，使得……"这种点，如果题目还没定出位置，正文里提它没关系，
