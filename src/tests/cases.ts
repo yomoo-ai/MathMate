@@ -851,6 +851,33 @@ export const CASES: TestCase[] = [
     expect: { kind: 'pass', readouts: { PA: '4.00', OP: '5.00' } },
   },
   {
+    name: '模板·三角形：无角度条件时用一般形状（不默认直角）',
+    why:
+      '中点面积这类与形状无关的题，模型以前默认画等腰直角三角形，图和原题长得' +
+      '不一样（2026-11-30 实测）。angles 省略时必须落成一般三角形 50/60/70。',
+    gate: '综合',
+    scene: {
+      meta: { title: '中点与面积' },
+      visual: 'figure',
+      params: [],
+      template: {
+        kind: 'triangle',
+        plugins: [
+          { kind: 'midpoint', id: 'D', a: 'B', b: 'C' },
+          { kind: 'midpoint', id: 'M', a: 'A', b: 'D' },
+        ],
+      },
+      readouts: [
+        { label: '∠A', expr: 'angle(B,A,C)' },
+        { label: '∠B', expr: 'angle(A,B,C)' },
+        { label: '∠C', expr: 'angle(A,C,B)' },
+      ],
+      objects: [],
+    },
+    // 默认形状 50°/60°/70°，AB=6；中点插件照常工作
+    expect: { kind: 'pass', readouts: { '∠A': '50.00', '∠B': '60.00', '∠C': '70.00' } },
+  },
+  {
     name: '【应拦】模板：三个角加起来不是 180°',
     why:
       '题面读数错时模板必须直接打回并报出实测和（比如 240°），' +

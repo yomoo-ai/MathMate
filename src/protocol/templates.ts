@@ -125,7 +125,9 @@ function idCollisions(genIds: string[], modelObjects: any[]): string[] {
  * {
  *   "kind": "triangle",
  *   "labels": ["A","B","C"],           可省，默认 A/B/C
- *   "angles": { "A": 30, "B": 90 },    至少两个角（度）；第三个自动补齐
+ *   "angles": { "A": 30, "B": 90 },    可整体省略；给了至少两个角（度），第三个自动补齐。
+ *                                      题面没给角度条件（只给中点/比例）时**省略它**，
+ *                                      程序用一般形状 50°/60°/70° 摆图，避免默认直角
  *   "side":   { "AB": 10 },            可省；给一条已知边定缩放，默认 AB=6
  *   "plugins": [
  *     { "kind":"foot",     "id":"D", "vertex":"A", "side":"BC" },  A 到 BC 的垂足
@@ -187,9 +189,12 @@ function expandTriangle(tpl: any): TemplateExpand2D {
     B = round3((Math.acos((a * a + c * c - b * b) / (2 * a * c)) * 180) / Math.PI);
     C = round3(180 - A - B);
   } else {
-    errors.push(
-      'triangle 模板需要知道形状：给 "angles"（至少两个角，如 {"A":30,"B":90}）或 "sides"（三条边，如 {"AB":3,"BC":4,"CA":5}）',
-    );
+    // 题面没给任何形状条件（只给中点/比例这类与形状无关的条件）：
+    // 用一般三角形默认形状摆图。**绝不默认等腰直角**——那是"生成的图
+    // 和原题长得不一样"事故的直接来源（2026-11-30 中点面积题实测）。
+    A = 50;
+    B = 60;
+    C = 70;
   }
   if (errors.length > 0) return { errors, objects, constraints };
 
