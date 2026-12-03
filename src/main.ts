@@ -18,6 +18,7 @@ import { sceneRegistry } from './scenes';
 import type { SceneEntry } from './scenes';
 import { parseScene } from './protocol/parser';
 import { parseScene3D } from './protocol/parser3d';
+import { generateVariants } from './protocol/variant';
 import { verifyScene, type Issue } from './protocol/verifier';
 import { verifyScene3D, sectionScope3D } from './protocol/verifier3d';
 import { renderIssueReport, clearIssueReport } from './ui/issueReport';
@@ -560,6 +561,66 @@ $('step-video').addEventListener('click', () => {
   }
   // 学习面板搬进视频层：视频盖住了主画布，留在原处就点不到了
   moveLearningPanels(true);
+});
+
+// ---------------------------------------------------------------
+// 出变式（第一档·变式题生成）：当前题换个数值再来几道
+//
+// 只对「命中模板生成」的题启用——模板展开后坐标是程序算的，
+// 改 template 数值就能重算；模型手写坐标的老题没有 template，会明确提示不支持。
+// 生成的变式题自动入库（同章节、标题带「变式」前缀），随后可勾选组卷。
+// 讲解 steps 留空——变式题当练习题，答案不附。
+// ---------------------------------------------------------------
+$('variant-btn').addEventListener('click', () => {
+  const sceneJson = jsonInput.value.trim();
+  const prompt = llmPromptInput.value.trim();
+  if (!sceneJson) {
+    llmOutput.className = 'msg';
+    llmOutput.textContent = '当前没有场景，无法出变式。';
+    return;
+  }
+  pushLog('出变式：开始');
+  llmOutput.className = 'msg';
+  llmOutput.textContent = '→ 正在生成变式题……';
+
+  const outcome = generateVariants(sceneJson, prompt, 3);
+
+  if (!outcome.supported || outcome.variants.length === 0) {
+    llmOutput.className = 'msg error';
+    llmOutput.textContent = `✗ ${outcome.reason ?? '未能生成变式'}`;
+    return;
+  }
+
+  // 每道入库：章节从新场景反推（与原题同类），讲解留空（练习题）
+  for (const v of outcome.variants) {
+    const parsed = parseAny(v.sceneJson);
+    const scene = parsed.ok ? parsed.scene : null;
+    refreshNotebook(
+      saveEntry({
+        title: v.title,
+        prompt: v.prompt,
+        sceneJson: v.sceneJson,
+        source: 'text',
+        issueCount: 0,
+        chapter: scene ? deriveChapter(scene) : '',
+      }),
+    );
+  }
+
+  for (const line of outcome.log) pushLog(line);
+
+  const repSummary = outcome.variants
+    .map(
+      (v) =>
+        `${v.title}：${v.replaced.map((r) => `${r.label} ${r.from}→${r.to}`).join('，') || '数值未变'}`,
+    )
+    .join('\n');
+  llmOutput.className = 'msg';
+  llmOutput.textContent = `✓ 已生成 ${outcome.variants.length} 道变式题并入库：\n${repSummary}`;
+  if (outcome.variants.some((v) => v.unreplaced.length > 0)) {
+    llmOutput.textContent +=
+      '\n⚠ 部分题面数值未能自动替换（见「生成过程」日志），需手动核对。';
+  }
 });
 
 // ---------------------------------------------------------------

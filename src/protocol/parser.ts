@@ -290,6 +290,8 @@ export function parseScene(input: string): ParseResult {
     steps: Array.isArray(data.steps) ? data.steps : undefined,
     constraints: Array.isArray(data.constraints) ? data.constraints : undefined,
     visual: data.visual === 'board' ? 'board' : data.visual === 'figure' ? 'figure' : undefined,
+    // 模板声明原样保留——变式题靠它重新扰动数值重算图
+    template: data.template,
   };
   // 补全：解出派生点坐标、把 "from": "A" 这类点 id 引用换成坐标表达式。
   // 放在校验之后、返回之前——渲染器和体检器拿到的永远是"坐标齐全"的场景。

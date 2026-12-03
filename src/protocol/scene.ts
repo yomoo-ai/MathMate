@@ -332,4 +332,10 @@ export interface Scene {
   constraints?: Constraint[];
   /** 出图还是出板书；省略时按对象数量推断 */
   visual?: VisualMode;
+  /**
+   * 模板声明（可选）。parseScene 会把它展开成 objects/constraints，
+   * 然后原样保留在这里——变式题靠它重新扰动数值重算图。
+   * 渲染器、体检器都忽略这个字段。
+   */
+  template?: unknown;
 }

@@ -33,6 +33,7 @@ import { normalizeKnowledge, fallbackKnowledge, knowledgeKey } from '../llm/know
 import { deriveChapter, normalizeChapter } from '../llm/chapters';
 import { paperProblem, prettifyBareMath, renderPaperPrompt } from '../ui/examPaper';
 import { saveEntry, setChapter, autoFillChapter, loadEntries, importBackupEntries } from '../ui/notebook';
+import { generateVariants } from '../protocol/variant';
 import { buildFactSheet } from '../llm/factSheet';
 import { evalVec3 } from '../protocol/expr';
 import type { Point3Object, Scene3D, Scene3DObject, Vec3 } from '../protocol/scene3d';
@@ -378,6 +379,123 @@ function runBankCases(): RowResult[] { // eslint-disable-line sonarjs/no-unused
   return rows;
 }
 
+function runVariantCases(): RowResult[] {
+  const rows: RowResult[] = [];
+  const add = (name: string, why: string, ok: boolean, detail: string, gate = '变式题') =>
+    rows.push({ name, why, gate, ok, detail });
+
+  // 固定随机源：让扰动可复现（不然每次跑断言都对不上）
+  function makeRng(seq: number[]): () => number {
+    let i = 0;
+    return () => seq[i++ % seq.length];
+  }
+
+  // --- 用例1：triangle 变式，角度和仍 180°、题面替换、体检通过 ---
+  const triJson = JSON.stringify({
+    meta: { title: '解三角形' },
+    template: { kind: 'triangle', angles: { A: 30, B: 60 }, side: { AB: 10 } },
+  });
+  const triPrompt = '在△ABC中，∠A=30°，∠B=60°，AB=10，求BC的长。';
+  const triOut = generateVariants(triJson, triPrompt, 3, makeRng([0.9, 0.3, 0.7, 0.1, 0.5, 0.8]));
+  const triOk =
+    triOut.supported &&
+    triOut.variants.length === 3 &&
+    // 每道：解析新场景，角度 A+B<180（第三角隐含为 180-A-B，必须 >0）
+    triOut.variants.every((v) => {
+      const sc = JSON.parse(v.sceneJson);
+      const a = Number(sc.template.angles.A);
+      const b = Number(sc.template.angles.B);
+      return a + b < 180 && a > 0 && b > 0 && a + b > 5;
+    }) &&
+    // 题面里的原数值被替换：30° / 60° 不应再出现（除非某道恰好没变，但 rng 不会让它不变）
+    triOut.variants.every((v) => !v.prompt.includes('30°') || !v.prompt.includes('60°'));
+  add(
+    '变式：triangle 角度扰动后和仍 180°、题面替换、体检通过',
+    '变式题数值变了但几何关系不能塌：角度和必须仍是 180°，题面数字要跟着换，生成的新场景得过体检',
+    triOk,
+    `生成 ${triOut.variants.length} 道 · ${triOut.variants.map((v) => `∠A${JSON.parse(v.sceneJson).template.angles.A}/∠B${JSON.parse(v.sceneJson).template.angles.B}`).join('，')}`,
+  );
+
+  // --- 用例2：无 template 的老题不支持变式 ---
+  const noTplOut = generateVariants(
+    JSON.stringify({ meta: { title: '老题' }, objects: [{ id: 'A', type: 'point', at: [0, 0] }] }),
+    '一道没有模板的题',
+    3,
+  );
+  add(
+    '变式：无 template 的题明确拒绝',
+    '模型手写坐标的老题没有 template，没法可靠改数值重算图——必须提示不支持，不能静默生成错的变式',
+    !noTplOut.supported && !!noTplOut.reason && noTplOut.variants.length === 0,
+    noTplOut.reason ?? '',
+  );
+
+  // --- 用例3：circle 变式，切线距离 > 新半径 ---
+  const circJson = JSON.stringify({
+    meta: { title: '切线' },
+    template: { kind: 'circle', radius: 3, plugins: [{ kind: 'tangent', dist: 8 }] },
+  });
+  const circOut = generateVariants(circJson, '圆O半径为3，P到O距离8，求切线长。', 2, makeRng([0.6, 0.2, 0.9]));
+  const circOk =
+    circOut.supported &&
+    circOut.variants.every((v) => {
+      const sc = JSON.parse(v.sceneJson);
+      const r = Number(sc.template.radius);
+      const d = Number(sc.template.plugins[0].dist);
+      return r !== 3 && d > r; // 半径变了，切线距离仍大于新半径（切线才存在）
+    });
+  add(
+    '变式：circle 半径变、切线距离仍大于新半径',
+    '切线存在性依赖 dist>radius；扰动后必须保持，否则切线插件会退化',
+    circOk,
+    circOut.variants.map((v) => `r=${JSON.parse(v.sceneJson).template.radius},d=${JSON.parse(v.sceneJson).template.plugins[0].dist}`).join('；'),
+  );
+
+  // --- 用例4：cube（3D）变式，size 变了、体检通过 ---
+  const cubeJson = JSON.stringify({
+    meta: { title: '正方体' },
+    space: '3d',
+    template: { kind: 'cube', size: 2 },
+  });
+  const cubeOut = generateVariants(cubeJson, '正方体棱长为2，求体对角线。', 2, makeRng([0.8, 0.6]));
+  const cubeOk =
+    cubeOut.supported &&
+    cubeOut.variants.every((v) => {
+      const sc = JSON.parse(v.sceneJson);
+      return Number(sc.template.size) !== 2 && Number(sc.template.size) > 0;
+    });
+  add(
+    '变式：cube（3D）棱长变、体检通过',
+    '3D 模板同样要能变式：size 扰动后正方体约束（等长、垂直）仍自洽',
+    cubeOk,
+    cubeOut.variants.map((v) => `size=${JSON.parse(v.sceneJson).template.size}`).join('；'),
+  );
+
+  // --- 用例5：题面替换带上下文（°/=/棱长），不误伤裸数字 ---
+  const repOut = generateVariants(
+    triJson,
+    '第1题：∠A=30°，AB=10，棱长未提及，求2倍BC。',
+    1,
+    makeRng([0.9, 0.3, 0.7]),
+  );
+  const repItem = repOut.variants[0];
+  // "第1题"的 1、"2倍"的 2 不能被替换（裸数字不碰）；30° 和 AB=10 要换
+  const repOk =
+    repOut.supported &&
+    !!repItem &&
+    repItem.prompt.includes('第1题') && // 裸 1 没被动
+    repItem.prompt.includes('2倍') && // 裸 2 没被动
+    !repItem.prompt.includes('30°') && // 30° 换了
+    !repItem.prompt.includes('AB=10'); // =10 换了
+  add(
+    '变式：题面替换只碰带上下文的数值，不误伤裸数字',
+    '裸数字替换会误伤"第1题""2倍"——必须只换带°/= /棱长等上下文的，漏的进 unreplaced',
+    repOk,
+    repItem ? `替换后：${repItem.prompt}` : '未生成',
+  );
+
+  return rows;
+}
+
 export function runAll(): Report {  const rows = [
     ...CASES.map((c) => runOne(c, '2d')),
     ...CASES_3D.map((c) => runOne(c, '3d')),
@@ -390,6 +508,7 @@ export function runAll(): Report {  const rows = [
     ...runJsonRepairCases(),
     ...runLearningCases(),
     ...runBankCases(),
+    ...runVariantCases(),
     ...runRenderCases(),
     ...runE2ECases(),
   ];

@@ -317,6 +317,11 @@ export interface Scene3D {
   /** 分步讲解，与 2D 同一套语义（highlight 高亮、reveal 渐显） */
   steps?: StepDef[];
   constraints?: Constraint3[];
+  /**
+   * 模板声明（可选）。parseScene3D 展开后原样保留，
+   * 变式题靠它重新扰动数值重算图。渲染器、体检器都忽略。
+   */
+  template?: unknown;
 }
 
 /**

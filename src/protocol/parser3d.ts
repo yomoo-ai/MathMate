@@ -422,6 +422,8 @@ export function parseScene3D(input: string): ParseResult3D {
     readouts: Array.isArray(data.readouts) ? data.readouts : [],
     steps: Array.isArray(data.steps) ? data.steps : undefined,
     constraints: Array.isArray(data.constraints) ? data.constraints : undefined,
+    // 模板声明原样保留——变式题靠它重新扰动数值重算图
+    template: data.template,
   };
   return { ok: true, scene: resolveScene3D(scene) };
 }
