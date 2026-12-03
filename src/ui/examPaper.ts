@@ -26,6 +26,7 @@ import { parseScene3D } from '../protocol/parser3d';
 import { SceneRenderer } from '../core/renderer';
 import { Scene3DRenderer } from '../core/renderer3d';
 import { renderMathText, escapeHtml } from './mathText';
+import { defaultsOf } from '../protocol/params';
 
 export interface PaperItem {
   id: string;
@@ -46,13 +47,6 @@ interface PaperBlock extends PaperItem {
 /** 试卷里图的尺寸（CSS 像素）。A4 版心约 700px 宽，图占左/中较合适 */
 const IMG_W = 640;
 const IMG_H = 400;
-
-/** 把 params 定义数组转成默认值表（离屏渲染要用） */
-function defaultsOf(scene: Scene | Scene3D): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const p of scene.params ?? []) out[p.name] = p.value;
-  return out;
-}
 
 /** 从未解析的 JSON 里尽量掏出步骤（图挂了也要给教师版留步骤） */
 function stepsOf(parsed: unknown): Array<{ title: string; text: string }> {

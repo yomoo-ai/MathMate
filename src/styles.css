@@ -940,7 +940,9 @@ select {
 }
 
 /* ---------- 我的题本（阶段 5） ---------- */
-#notebook {
+/* 错题本与题本共用一套定位与内部样式，只是数据源不同 */
+#notebook,
+#wrongbook {
   position: absolute;
   top: 12px;
   left: 12px;
@@ -959,6 +961,7 @@ select {
 
 /* display:flex 会盖掉 hidden 的默认 display:none，必须显式补回来 */
 #notebook[hidden],
+#wrongbook[hidden],
 .nb-badge[hidden] {
   display: none;
 }
@@ -3009,4 +3012,442 @@ body.present #params label {
    只让关闭按钮吃剩余空间，「清空」紧跟其左。主画布同样受益。 */
 .chat-head .kp-icon {
   margin-left: 0;
+}
+
+/* ============================================================
+   错题本（独立存储）
+   复用 .nb-* 的头部/筛选/底栏，只在条目内部换成横排：
+   勾选框 | 题面信息 | 三个小操作。错题条目信息更密，竖排会太高。
+   ============================================================ */
+.wb-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.wb-item .nb-main {
+  flex: 1;
+  min-width: 0;
+}
+.wb-item[data-mastered='1'] .nb-title {
+  color: var(--text-3);
+}
+.wb-badge {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 0 6px;
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 600;
+}
+.wb-badge.ok {
+  color: var(--ok);
+  background: #e8f6ee;
+}
+.wb-badge.part {
+  color: var(--warn);
+  background: #fdf2e4;
+}
+.wb-badge.bad {
+  color: var(--danger);
+  background: #fdecea;
+}
+.wb-times {
+  color: var(--text-3);
+}
+.wb-last {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nb-ops {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.nb-op {
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--text-2);
+  font-size: 10.5px;
+  line-height: 1.6;
+  padding: 1px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.nb-op:hover {
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+.nb-op.danger:hover {
+  border-color: #f3c3bd;
+  color: var(--danger);
+}
+.nb-empty {
+  padding: 18px 14px;
+  margin: 0;
+  line-height: 1.6;
+}
+
+/* ============================================================
+   自测（讲解页折叠区）
+   ============================================================ */
+.selftest {
+  margin-top: 10px;
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
+}
+.st-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 2px;
+  cursor: pointer;
+}
+.st-toggle:hover {
+  color: var(--accent);
+}
+.st-caret {
+  font-size: 11px;
+  transition: transform 0.15s;
+}
+.selftest.open .st-caret {
+  transform: rotate(180deg);
+}
+.st-q {
+  font-size: 11.5px;
+  color: var(--text-3);
+  line-height: 1.6;
+  margin: 4px 0 8px;
+}
+.st-input-row {
+  display: flex;
+  gap: 6px;
+}
+.st-input-row input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 6px 9px;
+  font-size: 12.5px;
+  background: #fff;
+  color: var(--text);
+}
+.st-input-row input:focus {
+  outline: none;
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.st-input-row .btn {
+  margin-top: 0;
+  flex-shrink: 0;
+}
+.st-keynote {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--warn);
+}
+.st-result {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 9px 10px;
+  background: #fcfcfd;
+}
+.st-verdict {
+  font-size: 12.5px;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+.st-verdict.right {
+  color: var(--ok);
+}
+.st-verdict.partial {
+  color: var(--warn);
+}
+.st-verdict.wrong {
+  color: var(--danger);
+}
+.st-row {
+  display: flex;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.65;
+  margin-top: 3px;
+}
+.st-k {
+  flex-shrink: 0;
+  color: var(--text-3);
+  font-size: 11px;
+  padding-top: 1px;
+}
+.st-v {
+  min-width: 0;
+  color: var(--text);
+}
+.st-hint-row .st-v {
+  color: var(--text-2);
+}
+.st-src {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+.st-recheck {
+  margin-top: 7px;
+  padding: 3px 10px;
+  font-size: 11px;
+}
+.shake {
+  animation: st-shake 0.36s;
+  border-color: var(--danger) !important;
+}
+@keyframes st-shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-4px); }
+  75% { transform: translateX(4px); }
+}
+
+/* ============================================================
+   知识点图谱（居中弹层）
+   ============================================================ */
+#kg-panel {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(20, 24, 33, 0.38);
+  backdrop-filter: blur(2px);
+}
+#kg-panel[hidden] {
+  display: none;
+}
+.kg-sheet {
+  width: min(940px, 94vw);
+  height: min(700px, 90vh);
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border-radius: var(--r-lg);
+  box-shadow: 0 24px 60px rgba(16, 24, 40, 0.28);
+  overflow: hidden;
+}
+.kg-tools {
+  display: flex;
+  gap: 8px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.kg-tools input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 5px 10px;
+  font-size: 12.5px;
+}
+.kg-tools input:focus {
+  outline: none;
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.kg-tools .btn {
+  margin-top: 0;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.kg-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 6px 14px;
+  font-size: 10.5px;
+  color: var(--text-3);
+  border-bottom: 1px solid var(--border);
+}
+.kg-legend:empty {
+  display: none;
+}
+.kg-lg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.kg-lg i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.kg-scan {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  font-size: 11px;
+  color: var(--text-2);
+  border-bottom: 1px solid var(--border);
+  background: #fcfcfd;
+}
+.kg-scan[hidden] {
+  display: none;
+}
+.kg-scan-track {
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: #edf0f5;
+  overflow: hidden;
+}
+.kg-scan-track i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 0.25s;
+}
+.kg-canvas-wrap {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  background: radial-gradient(circle at 50% 45%, #ffffff 0%, #fafbfd 100%);
+}
+#kg-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+#kg-canvas:active {
+  cursor: grabbing;
+}
+.kg-detail {
+  border-top: 1px solid var(--border);
+  padding: 10px 14px;
+  max-height: 190px;
+  overflow: auto;
+  background: #fcfcfd;
+}
+.kg-detail[hidden] {
+  display: none;
+}
+.kg-d-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+.kg-d-head b {
+  font-size: 13.5px;
+}
+.kg-d-count,
+.kg-d-ch {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+.kg-d-ch {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+.kg-d-head .nb-icon-btn {
+  margin-left: auto;
+}
+.kg-d-formula {
+  font-size: 13px;
+  color: var(--accent);
+  margin: 4px 0 6px;
+}
+.kg-d-line {
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text);
+  margin-top: 3px;
+}
+.kg-d-line i {
+  font-style: normal;
+  color: var(--text-3);
+  font-size: 11px;
+  margin-right: 7px;
+}
+.kg-d-probs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.kg-prob {
+  border: 1px solid var(--border);
+  background: #fff;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 11px;
+  color: var(--text-2);
+  cursor: pointer;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kg-prob:hover:not([disabled]) {
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+.kg-prob[disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 投屏和打印时这些都不该出现 */
+body.present #kg-panel {
+  display: none;
+}
+@media print {
+  #kg-panel,
+  .selftest {
+    display: none !important;
+  }
+}
+
+/* 答错时让错题本徽章轻轻跳两下：不弹窗打断，但学生能看见"记下来了" */
+.nb-badge.pulse {
+  animation: badge-pulse 0.6s ease-in-out 2;
+}
+@keyframes badge-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.35); }
+}
+
+/* 错题条目的 meta 行：徽标、次数、章节、时间要横向对齐，别挤成一串 */
+.wb-item .nb-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* 分步讲解下的四个按钮（上一步/下一步/讲解视频/出变式）在窄侧栏里会被压成
+   「上一\n步」。允许整行换行，但按钮内部文字绝不折行。 */
+#step-nav {
+  flex-wrap: wrap;
+}
+#step-nav .btn,
+#step-nav #step-pos {
+  white-space: nowrap;
 }

@@ -20,6 +20,13 @@
           <button class="btn notebook-btn" id="notebook-btn">
             我的题本 <span class="nb-badge" id="nb-badge" hidden>0</span>
           </button>
+          <!-- 错题本是独立存储：题本被清空，错题记录也还在 -->
+          <button class="btn notebook-btn" id="wrongbook-btn">
+            错题本 <span class="nb-badge" id="wb-badge" hidden>0</span>
+          </button>
+          <button class="btn notebook-btn" id="kg-btn" title="看知识点之间的关联，越常用的知识点越大">
+            知识图谱
+          </button>
           <!-- 投屏模式：讲台上只用图 + 步骤，字要大、控件要少 -->
           <button class="btn present-btn" id="present-btn" title="投屏模式：大字号、方向键翻步、Esc 退出">
             投屏
@@ -79,6 +86,27 @@
               <button class="btn" data-action="clear">清空</button>
             </div>
           </div>
+          <!-- 错题本：与题本并列的独立存储，答错自动进来 -->
+          <div id="wrongbook" hidden>
+            <div class="nb-head">
+              <span class="nb-head-title">我的错题</span>
+              <span class="nb-count" id="wb-count"></span>
+              <button class="nb-icon-btn" data-action="close" title="收起">×</button>
+            </div>
+            <div class="nb-filter" id="wb-filter"></div>
+            <div class="nb-list" id="wb-list"></div>
+            <div class="nb-select-bar" id="wb-select-bar" hidden>
+              <span id="wb-select-count">已选 0 题</span>
+              <button class="btn nb-paper-btn" data-action="paper">生成错题卷</button>
+              <button class="btn" data-action="deselect">取消选择</button>
+            </div>
+            <div class="nb-foot">
+              <span class="nb-hint" title="错题和题本分开存，题本清空不影响这里">仅存本机 · 单独备份</span>
+              <button class="btn" data-action="import">导入</button>
+              <button class="btn" data-action="export">备份</button>
+              <button class="btn" data-action="clear">清空</button>
+            </div>
+          </div>
           </div>
           </div>
         </div>
@@ -108,6 +136,30 @@
             <div id="step-body">
               <h4 id="step-title"></h4>
               <div id="step-text"></div>
+            </div>
+            <!-- 自测：默认收起。看完讲解顺手验一下懂没懂，答错自动进错题本 -->
+            <div id="selftest" class="selftest">
+              <button class="st-toggle" id="st-toggle" aria-expanded="false" type="button">
+                <span>✎ 自测这道题</span>
+                <span class="st-caret">▾</span>
+              </button>
+              <div class="st-body" id="st-body" hidden>
+                <div class="st-q">看完讲解，把自己的答案写在这里，看看是不是真的懂了。</div>
+                <div class="st-input-row">
+                  <input
+                    id="st-answer"
+                    type="text"
+                    autocomplete="off"
+                    placeholder="你的答案（如 4、60°、1/2）"
+                  />
+                  <button class="btn primary" id="st-submit" type="button">提交</button>
+                </div>
+                <div class="st-keynote msg" id="st-keynote" hidden></div>
+                <div class="st-result" id="st-result" hidden></div>
+                <button class="btn st-recheck" id="st-recheck" type="button" hidden>
+                  判错了？让模型复核
+                </button>
+              </div>
             </div>
           </section>
 
@@ -186,6 +238,36 @@
           </details>
         </aside>
       </main>
+    </div>
+    <!-- 知识点图谱：居中大弹层。看关系是"专门看一眼"的事，不适合挤在侧栏 -->
+    <div id="kg-panel" hidden>
+      <div class="kg-sheet">
+        <div class="nb-head">
+          <span class="nb-head-title">知识点图谱</span>
+          <span class="nb-count" id="kg-count"></span>
+          <button class="nb-icon-btn" data-action="close" title="关闭">×</button>
+        </div>
+        <div class="kg-tools">
+          <input id="kg-search" type="text" placeholder="搜知识点…" autocomplete="off" />
+          <button class="btn" data-action="scan" title="逐题让模型整理知识点并记进图谱（会消耗 API 调用）">
+            扫描题本补齐
+          </button>
+          <button class="btn" data-action="reset-view">复位视图</button>
+        </div>
+        <div class="kg-legend" id="kg-legend"></div>
+        <div class="kg-scan" id="kg-scan" hidden>
+          <div class="kg-scan-track"><i id="kg-scan-bar"></i></div>
+          <span id="kg-scan-text"></span>
+        </div>
+        <div class="kg-canvas-wrap">
+          <canvas id="kg-canvas"></canvas>
+        </div>
+        <div class="kg-detail" id="kg-detail" hidden></div>
+        <div class="nb-foot">
+          <span class="nb-hint">同一道题里出现的知识点自动连边 · 点节点看详情</span>
+          <button class="btn" data-action="clear">清空图谱</button>
+        </div>
+      </div>
     </div>
     <!-- 讲解视频工作台：独立区域，自带渲染器实例，与主画布互不干扰 -->
     <section id="video-studio" hidden></section>

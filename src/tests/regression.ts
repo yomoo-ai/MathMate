@@ -35,6 +35,9 @@ import { paperProblem, prettifyBareMath, renderPaperPrompt } from '../ui/examPap
 import { saveEntry, setChapter, autoFillChapter, loadEntries, importBackupEntries } from '../ui/notebook';
 import { generateVariants } from '../protocol/variant';
 import { buildFactSheet } from '../llm/factSheet';
+import { parseNumericAnswer, gradeFast, parseReadoutNumber } from '../llm/grader';
+import { loadWrong, recordAttempt, setMastered, importWrongBackup } from '../ui/wrongbook';
+import { kgKey, recordKnowledge } from '../llm/kgStore';
 import { evalVec3 } from '../protocol/expr';
 import type { Point3Object, Scene3D, Scene3DObject, Vec3 } from '../protocol/scene3d';
 import { CASES, CASES_3D, RENDER_CASES, type TestCase, type TestCase3D } from './cases';
@@ -379,6 +382,248 @@ function runBankCases(): RowResult[] { // eslint-disable-line sonarjs/no-unused
   return rows;
 }
 
+/**
+ * 自测判题 + 错题库。
+ *
+ * 判题最容易出事的不是"模型判错"，而是"程序判错"——把一个正确的答案
+ * 因为写法不同判成错。所以这里重点测归一化和"不命中不判错"。
+ */
+function runSelfTestCases(): RowResult[] {
+  const rows: RowResult[] = [];
+  const add = (name: string, why: string, ok: boolean, detail: string, gate = '判题') =>
+    rows.push({ name, why, gate, ok, detail });
+
+  // --- 答案归一化 ---
+  const cases: Array<[string, number | null]> = [
+    ['4', 4],
+    ['4 平方单位', 4],
+    ['S=4', 4],
+    ['答：4', 4],
+    ['60°', 60],
+    ['60度', 60],
+    ['1/2', 0.5],
+    ['-2.5', -2.5],
+    ['3.14', 3.14],
+    ['不会', null],
+    ['√3', null],
+    ['4x', null],
+  ];
+  const bad = cases.filter(([s, want]) => parseNumericAnswer(s) !== want);
+  add(
+    '判题：学生答案归一化',
+    '判题第一步是把「4 平方单位 / S=4 / 1/2 / 60°」认成数字；认不出应当交模型，不能直接判错',
+    bad.length === 0,
+    bad.length
+      ? bad.map(([s]) => `「${s}」归一化错了`).join('；')
+      : `${cases.length} 种写法全部符合预期`,
+  );
+
+  // --- 快速通道 ---
+  const facts = { text: '【图形】t', ids: [], hasFold: false };
+  const base = {
+    prompt: '求阴影部分面积',
+    answer: '4',
+    steps: [],
+    readouts: [
+      { label: '阴影面积', value: '4.00' },
+      { label: '∠A', value: '60.00°' },
+      { label: 'AB', value: '5.00' },
+    ],
+    facts,
+  };
+  const hit = gradeFast(base);
+  add(
+    '判题：读数命中直接判对',
+    '读数就是程序算出来的真值，命中就不该再花一次模型调用',
+    hit?.verdict === 'right' && hit.via === 'fast',
+    `答 4 → ${hit ? `${hit.verdict}（${hit.expected}）` : 'null'}`,
+  );
+
+  const miss = gradeFast({ ...base, answer: '7' });
+  add(
+    '判题：不命中不判错',
+    '快速通道只确认「对」——学生写分数/根号/过程时数值不匹配很常见，判错会冤枉人',
+    miss === null,
+    '答 7 不与任何读数匹配 → 交模型',
+  );
+
+  const unit = gradeFast({ ...base, answer: '60°' });
+  add(
+    '判题：带单位读数能匹配',
+    '读数「60.00°」和答案「60°」应该认为是同一个数',
+    unit?.matchedLabel === '∠A',
+    unit ? `命中「${unit.matchedLabel}」` : '没有命中',
+  );
+
+  const frac = gradeFast({ ...base, answer: '1/2' });
+  add(
+    '判题：分数答案走数值通道',
+    '1/2 应当被当成 0.5 参与比较，而不是当成「不像数字」直接交模型',
+    parseReadoutNumber('0.50') === 0.5 && frac === null,
+    '1/2 → 0.5；本题读数无 0.5，故交模型',
+  );
+
+  // --- 错题库（直接操作 localStorage，测完还原） ---
+  const WKEY = 'mm-wrongbook-v1';
+  const savedW = localStorage.getItem(WKEY);
+  try {
+    localStorage.removeItem(WKEY);
+    const input = {
+      title: '中点面积题',
+      prompt: '题面：D/E/F 是中点，S△ABC=16',
+      sceneJson: '{"meta":{"title":"t"}}',
+      answer: '3',
+      verdict: 'wrong' as const,
+    };
+    let ws = recordAttempt(input);
+    add(
+      '错题：首次判错入库',
+      '判错就该自动记下来，否则学生不知道去哪复习',
+      ws.length === 1 && ws[0].wrongCount === 1 && !ws[0].mastered,
+      `条目 ${ws.length}，错 ${ws[0]?.wrongCount} 次`,
+    );
+
+    ws = recordAttempt({ ...input, answer: '5' });
+    add(
+      '错题：同题再错累加不重复',
+      '同一道题反复错只该一条记录、错次数增加，否则错题库会被同一道题塞满',
+      ws.length === 1 && ws[0].wrongCount === 2 && ws[0].attempts.length === 2,
+      `条目 ${ws.length}，错 ${ws[0]?.wrongCount} 次，作答 ${ws[0]?.attempts.length} 条`,
+    );
+
+    ws = recordAttempt({ ...input, answer: '4', verdict: 'right' });
+    add(
+      '错题：判对标已掌握但保留记录',
+      '「这题我错过 3 次现在会了」是有价值的，判对不能直接删记录',
+      ws.length === 1 && ws[0].mastered && ws[0].wrongCount === 2 && ws[0].lastResult === 'right',
+      `mastered=${ws[0]?.mastered}，仍记错 ${ws[0]?.wrongCount} 次`,
+    );
+
+    ws = recordAttempt({
+      title: '另一题',
+      prompt: '题面 B',
+      sceneJson: '{}',
+      answer: '4',
+      verdict: 'right',
+    });
+    add(
+      '错题：新题一次做对不入库',
+      '第一次就做对的题本来就不该进错题本',
+      ws.length === 1,
+      `条目 ${ws.length}`,
+    );
+
+    ws = setMastered(ws[0].id, false);
+    add(
+      '错题：手动退回未掌握',
+      '自动判定之外要有手动闸——学生自己最知道会没会',
+      !ws[0].mastered,
+      `mastered=${ws[0]?.mastered}`,
+    );
+
+    localStorage.removeItem(WKEY);
+    const imp = importWrongBackup({
+      kind: 'mathmate-wrongbook-backup',
+      entries: [
+        {
+          prompt: '题面 C',
+          title: 'C',
+          sceneJson: '{}',
+          attempts: [],
+          wrongCount: 2,
+          lastResult: 'wrong',
+          mastered: false,
+          updatedAt: 1,
+        },
+      ],
+    });
+    add(
+      '错题：备份导入认包装对象',
+      '备份是 {kind, entries} 包装，裸数组也要认，否则换设备导不进来',
+      imp.added === 1 && loadWrong().length === 1,
+      `新增 ${imp.added}，现有 ${loadWrong().length}`,
+    );
+  } finally {
+    if (savedW === null) localStorage.removeItem(WKEY);
+    else localStorage.setItem(WKEY, savedW);
+  }
+
+  return rows;
+}
+
+/**
+ * 知识点图谱的数据层。
+ *
+ * 这一层错了会很难看：重名节点分裂成一片、节点大小被重复计数刷失真、
+ * 共现边重复累加——都是"看起来能跑但结论全错"的类型，必须测。
+ */
+function runKgCases(): RowResult[] {
+  const rows: RowResult[] = [];
+  const add = (name: string, why: string, ok: boolean, detail: string, gate = '知识图谱') =>
+    rows.push({ name, why, gate, ok, detail });
+
+  add(
+    '图谱：知识点名归一化',
+    '模型会把同一个知识点写成「勾股定理」「勾股定理 」「勾股定理（毕达哥拉斯定理）」，不归一化会长出一堆重名节点',
+    kgKey('勾股定理（毕达哥拉斯定理）') === kgKey('勾股定理') &&
+      kgKey('勾股定理  ') === '勾股定理' &&
+      kgKey('垂直于弦的直径') !== kgKey('垂径定理'),
+    `括号剥离→${kgKey('勾股定理（毕达哥拉斯定理）')}，空格剥离→${kgKey(' 中点 ')}`,
+  );
+
+  const KKEY = 'mm-kg-v1';
+  const savedK = localStorage.getItem(KKEY);
+  try {
+    localStorage.removeItem(KKEY);
+    const a = recordKnowledge({
+      points: [{ name: '勾股定理' }, { name: '中点' }],
+      chapter: '三角形',
+      prompt: '题面 A',
+      title: 'A',
+      entryId: 'nb-1',
+    });
+    add(
+      '图谱：首次记录建节点与边',
+      '一道题的两个知识点应当成为两个节点 + 一条共现边',
+      a.data.nodes.length === 2 && a.data.edges.length === 1 && a.data.edges[0].count === 1,
+      `节点 ${a.data.nodes.length}，边 ${a.data.edges.length}`,
+    );
+
+    const a2 = recordKnowledge({
+      points: [{ name: '勾股定理' }, { name: '中点' }],
+      chapter: '三角形',
+      prompt: '题面 A',
+      title: 'A',
+    });
+    const gn = a2.data.nodes.find((x) => x.name === '勾股定理');
+    add(
+      '图谱：同题重复记录不重复计数',
+      '同一道题再打开一次抽屉，不能把节点大小刷上去',
+      gn?.count === 1 && a2.data.edges[0].count === 1 && !a2.changed,
+      `勾股 count=${gn?.count}，边 count=${a2.data.edges[0].count}，changed=${a2.changed}`,
+    );
+
+    const b = recordKnowledge({
+      points: [{ name: '勾股定理' }, { name: '相似三角形' }],
+      chapter: '三角形',
+      prompt: '题面 B',
+      title: 'B',
+    });
+    const gn2 = b.data.nodes.find((x) => x.name === '勾股定理');
+    add(
+      '图谱：跨题累加并新增关联',
+      '同一知识点在第二道题出现要变大，新知识点要和它连边',
+      gn2?.count === 2 && b.data.edges.length === 2,
+      `勾股 count=${gn2?.count}，边 ${b.data.edges.length} 条`,
+    );
+  } finally {
+    if (savedK === null) localStorage.removeItem(KKEY);
+    else localStorage.setItem(KKEY, savedK);
+  }
+
+  return rows;
+}
+
 function runVariantCases(): RowResult[] {
   const rows: RowResult[] = [];
   const add = (name: string, why: string, ok: boolean, detail: string, gate = '变式题') =>
@@ -508,6 +753,8 @@ export function runAll(): Report {  const rows = [
     ...runJsonRepairCases(),
     ...runLearningCases(),
     ...runBankCases(),
+    ...runSelfTestCases(),
+    ...runKgCases(),
     ...runVariantCases(),
     ...runRenderCases(),
     ...runE2ECases(),

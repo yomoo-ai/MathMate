@@ -33,6 +33,12 @@ export interface KnowledgePanelOpts {
    * 只在真正发过请求且成功时回调一次；缓存命中不再重复通知。
    */
   onChapter?: (chapter: string) => void;
+  /**
+   * 成功从模型取到知识点时回调一次（缓存命中不回调）。
+   * 知识图谱靠它累积数据——只收模型的结论，不收 fallback 反推的条目：
+   * 反推名词太多是通用词（"三角形""中点"），记进去会把图谱冲成一片糊。
+   */
+  onKnowledge?: (args: { points: KnowledgePoint[]; chapter: string }) => void;
 }
 
 export interface KnowledgePanelApi {
@@ -287,6 +293,8 @@ export function mountKnowledgePanel(
       state.note = '';
       // 顺手把章节供给题库（手动改过的标签在 notebook 那侧有闸，不会被冲掉）
       if (chapter) opts.onChapter?.(chapter);
+      // 图谱累积：同一道题第二次开抽屉走缓存，不会重复计数
+      opts.onKnowledge?.({ points, chapter });
     } catch (err) {
       if (my !== token) return;
       state.points = fallback;

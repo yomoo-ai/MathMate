@@ -19,6 +19,7 @@ import type { SceneEntry } from './scenes';
 import { parseScene } from './protocol/parser';
 import { parseScene3D } from './protocol/parser3d';
 import { generateVariants } from './protocol/variant';
+import { defaultsOf } from './protocol/params';
 import { verifyScene, type Issue } from './protocol/verifier';
 import { verifyScene3D, sectionScope3D } from './protocol/verifier3d';
 import { renderIssueReport, clearIssueReport } from './ui/issueReport';
@@ -28,7 +29,7 @@ import type { Scene, StepDef } from './protocol/scene';
 import { isBoardScene, guardVisual } from './core/visualMode';
 import { renderMathText } from './ui/mathText';
 import { SAMPLE_SCENE_JSON } from './protocol/samples';
-import { requestSceneFromPrompt, requestSceneFromPrompt3D, transcribeImage } from './llm/stub';
+import { requestSceneFromPrompt, requestSceneFromPrompt3D, transcribeImage, hasLlmKey } from './llm/stub';
 import { buildFactSheet } from './llm/factSheet';
 import type { ChatContext } from './llm/chatAgent';
 import type { ChatAction } from './llm/actProtocol';
@@ -51,6 +52,18 @@ import {
 } from './ui/notebook';
 import { deriveChapter } from './llm/chapters';
 import { openExamPaper } from './ui/examPaper';
+import {
+  mountWrongbook,
+  loadWrong,
+  recordAttempt,
+  removeWrong,
+  clearWrong,
+  setMastered,
+  type WrongEntry,
+} from './ui/wrongbook';
+import { mountSelfTest, type SelfTestController, type SelfTestContext } from './ui/selftest';
+import { mountKnowledgeGraph } from './ui/knowledgeGraph';
+import type { ReadoutValue } from './llm/grader';
 
 function $<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
@@ -207,12 +220,6 @@ renderer.onParamChange = (name, value) => {
   refreshReadouts();
 };
 
-function defaultsOf(scene: Scene | Scene3D): Record<string, number> {
-  const d: Record<string, number> = {};
-  for (const p of scene.params) d[p.name] = p.value;
-  return d;
-}
-
 /** 是否处于推导模式（没有图形可画的题） */
 let deriveMode = false;
 
@@ -336,6 +343,54 @@ function ensureRenderer3d(): Scene3DRenderer {
 }
 
 /**
+ * 自测控制器。声明在这儿、赋值在题库那一节——applyScene 可能在
+ * 模块初始化的任何阶段被调用，用 const 会踩 TDZ。
+ */
+let selfTest: SelfTestController | null = null;
+
+/**
+ * 自测上下文：每次应用场景都重建一次。
+ *
+ * 题面取「当前题面」：从题本/错题本打开时会把题面写回输入框，
+ * 内置演示场景没有题面——那也能自测，判题只靠图上的条件和读数。
+ * 场景快照存进错题库，题本里删了这道题，错题仍然能重做。
+ */
+function syncSelfTest(scene: AnyScene) {
+  if (!selfTest) return;
+  selfTest.setHasKey(hasLlmKey());
+  const prompt = currentProblem();
+  selfTest.setContext({
+    title: scene.meta.title,
+    prompt,
+    steps: scene.steps ?? [],
+    readouts: collectReadouts(scene),
+    facts: buildFactSheet(scene, params),
+    sceneJson: JSON.stringify(scene),
+    chapter: deriveChapter(scene),
+    notebookId: prompt ? loadEntries().find((e) => e.prompt.trim() === prompt)?.id : undefined,
+  });
+}
+
+/** 读数按当前参数算成显示值（"4.00" / "60.00°"），判题快速通道直接比这些 */
+function collectReadouts(scene: AnyScene): ReadoutValue[] {
+  const list = scene.readouts ?? [];
+  if (list.length === 0) return [];
+  // 3D 的截面量由现场几何算出，要注入 sectionScope3D，否则读数会算不出来
+  const scope = isScene3D(scene) ? sectionScope3D(scene, { ...params }) : { ...params };
+  return list.map((r) => {
+    try {
+      const v = evalAny(r.expr, scope);
+      if (typeof v === 'number' && isFinite(v)) {
+        return { label: r.label, value: v.toFixed(2) + (r.unit ?? '') };
+      }
+      return { label: r.label, value: v === undefined || v === null ? '—' : String(v) };
+    } catch {
+      return { label: r.label, value: '—' };
+    }
+  });
+}
+
+/**
  * 应用一份场景数据：更新 UI 三件套（信息/滑杆/数值）并渲染。
  * 2D 与 3D 走两条路，但**读数与分步讲解两边都有**——
  * 立体几何同样需要"这一步在讲哪条棱"和"PA 有多长"。
@@ -372,6 +427,7 @@ function applyScene(
     setupSteps(scene.steps);
     syncLearningPanels(scene);
     refreshCoverage(scene);
+    syncSelfTest(scene);
     return;
   }
 
@@ -394,6 +450,7 @@ function applyScene(
   setupSteps(scene.steps);
   syncLearningPanels(scene);
   refreshCoverage(scene);
+  syncSelfTest(scene);
 }
 
 /** 诊断页专用：跳过 hash 逻辑直接应用任意场景（不用于正常入口） */
@@ -632,6 +689,27 @@ function currentProblem(): string {
 }
 
 /** 当前生效的场景：立体优先，否则平面 */
+// ---------------------------------------------------------------
+// 知识点图谱：居中弹层，看知识点之间的关联
+//
+// 数据来源两处：知识点抽屉每次成功取到就顺手记一笔（零额外调用），
+// 以及图谱里手动点「扫描题本补齐」把老题补进来（会消耗调用，手动触发）。
+// ---------------------------------------------------------------
+const knowledgeGraph = mountKnowledgeGraph($<HTMLElement>('kg-panel'), {
+  onOpenProblem: (entryId) => openNotebookById(entryId),
+});
+$('kg-btn').addEventListener('click', () => knowledgeGraph.toggle());
+
+function openNotebookById(id: string) {
+  const entry = loadEntries().find((e) => e.id === id);
+  if (!entry) {
+    alert('这道题已经不在题本里了——图谱里只是它当时的知识点记录。');
+    return;
+  }
+  knowledgeGraph.close();
+  openFromNotebook(entry);
+}
+
 function activeSceneAny(): AnyScene {
   return activeSpace === '3d' && activeScene3D ? activeScene3D : activeScene;
 }
@@ -646,6 +724,18 @@ const knowledgePanel = mountKnowledgePanel(canvasContainer, {
   },
   // 知识点整理时顺带给出了章节 → 补给题本里刚存的那条（只填空缺，手动改过的不动）
   onChapter: (chapter) => refreshNotebook(autoFillChapter(lastSavedPrompt, chapter)),
+  // 图谱累积：把这道题的知识点记进长期存储，同题重复打开不会重复计数
+  onKnowledge: ({ points, chapter }) => {
+    const prompt = currentProblem();
+    if (!prompt) return; // 演示场景没有"题"，记进图谱会变成一堆孤立词
+    knowledgeGraph.record({
+      prompt,
+      title: activeSceneAny().meta.title,
+      chapter,
+      entryId: loadEntries().find((e) => e.prompt.trim() === prompt)?.id,
+      points,
+    });
+  },
 });
 
 /**
@@ -885,7 +975,11 @@ for (const entry of sceneRegistry) {
 // 用户在下拉框里换场景 = 切换到对应内置演示
 tabsEl.addEventListener('change', () => {
   const target = sceneRegistry.find((e) => e.key === tabsEl.value);
-  if (target) loadEntry(target);
+  if (target) {
+    // 演示场景不是"某道题"：清掉旧题面，否则自测会拿上一题的题面去判
+    llmPromptInput.value = '';
+    loadEntry(target);
+  }
 });
 // 初始场景：优先取 URL 里的 #key（刷新后停在原场景），否则用第一个。
 // 也认 ?scene=key —— 无头截图/分享链接时 hash 有时会被丢掉，查询参数更可靠。
@@ -970,6 +1064,9 @@ function openFromNotebook(entry: NotebookEntry) {
     return;
   }
   cancelPendingGeneration();
+  // 题面写回输入框：讲解视频、自测、答疑都从这里取「这道题问什么」。
+  // 以前从题本打开时没写回，导致视频的题目栏是空的（顺手修掉）。
+  llmPromptInput.value = entry.prompt;
   applyScene(result.scene);
   jsonInput.value = JSON.stringify(result.scene, null, 2);
   tabsEl.value = ''; // 题本里的存档不是内置演示 → 下拉框回到占位项
@@ -980,6 +1077,96 @@ function openFromNotebook(entry: NotebookEntry) {
 
 notebookBtn.addEventListener('click', () => notebook.toggle());
 refreshNotebook(loadEntries());
+
+// ---------------------------------------------------------------
+// 错题本（独立存储：题本清空不影响，题本删题也还能重做）
+// ---------------------------------------------------------------
+const wrongbookEl = $<HTMLElement>('wrongbook');
+const wbBadge = $<HTMLElement>('wb-badge');
+const wrongbookBtn = $<HTMLButtonElement>('wrongbook-btn');
+
+const wrongbook = mountWrongbook(wrongbookEl, {
+  onOpen: openFromWrongbook,
+  onDelete: (id) => refreshWrongbook(removeWrong(id)),
+  onClear: () => refreshWrongbook(clearWrong()),
+  onMastered: (id, mastered) => refreshWrongbook(setMastered(id, mastered)),
+  onMakePaper: (items) => {
+    openExamPaper(
+      items.map((it) => ({
+        id: it.id,
+        title: it.title,
+        prompt: it.prompt,
+        sceneJson: it.sceneJson,
+      })),
+    );
+    wrongbook.close();
+  },
+  onSelectionChange: () => {
+    /* 选中数由错题本自己的底部条显示 */
+  },
+});
+
+/** 顶栏徽章只数「还没掌握」的——已掌握的不该催着人看 */
+function refreshWrongbook(entries: WrongEntry[]) {
+  wrongbook.refresh(entries);
+  const open = entries.filter((e) => !e.mastered).length;
+  wbBadge.textContent = String(open);
+  wbBadge.hidden = open === 0;
+}
+
+function openFromWrongbook(entry: WrongEntry) {
+  const result = parseAny(entry.sceneJson);
+  if (!result.ok) {
+    llmOutput.className = 'msg error';
+    llmOutput.textContent = `✗ 这条错题打不开（可能是旧版本存的）：${result.errors
+      .slice(0, 2)
+      .join('；')}`;
+    wrongbook.close();
+    return;
+  }
+  cancelPendingGeneration();
+  // 题面写回输入框：自测、讲解视频、答疑都从这里取"这道题问什么"
+  llmPromptInput.value = entry.prompt;
+  applyScene(result.scene);
+  jsonInput.value = JSON.stringify(result.scene, null, 2);
+  tabsEl.value = '';
+  llmOutput.className = 'msg';
+  llmOutput.textContent = `✓ 已从错题本打开「${entry.title}」——上次错了，这次重做一遍。`;
+  wrongbook.close();
+}
+
+wrongbookBtn.addEventListener('click', () => wrongbook.toggle());
+refreshWrongbook(loadWrong());
+
+// ---------------------------------------------------------------
+// 自测：讲解下方的折叠区，答错/部分对自动进错题本
+// ---------------------------------------------------------------
+selfTest = mountSelfTest($<HTMLElement>('selftest'), {
+  onGraded: (ctx, answer, result) => {
+    // 没有题面的场景不进错题库——存进去也没有"原题"可重做
+    if (!ctx.prompt.trim()) return;
+    // 全新的题一次就做对 → recordAttempt 内部直接忽略，不建条目；
+    // 之前错过、这次做对 → 标已掌握（记录保留，能看到"错过 3 次现在会了"）
+    const next = recordAttempt({
+      title: ctx.title,
+      prompt: ctx.prompt,
+      sceneJson: ctx.sceneJson,
+      chapter: ctx.chapter,
+      notebookId: ctx.notebookId,
+      answer,
+      verdict: result.verdict,
+    });
+    refreshWrongbook(next);
+    if (result.verdict !== 'right') {
+      // 轻微提示入口：不然学生不知道错题去哪了
+      wbBadge.classList.add('pulse');
+      window.setTimeout(() => wbBadge.classList.remove('pulse'), 1200);
+    }
+  },
+});
+
+// 自测面板挂上时初始场景已经加载过了（那时 selfTest 还是 null），补一次上下文
+syncSelfTest(activeSceneAny());
 
 // ---------------------------------------------------------------
 // LLM 场景生成：一句话 → 模型 → 校验 → 渲染
