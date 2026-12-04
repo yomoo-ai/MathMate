@@ -333,13 +333,17 @@ async function fetchWithRetry(
 }
 
 /**
- * 拍照识别入口：图片 base64 → 结构化题目文字。
+ * 通用多模态调用：若干张图 + 一段指令 → 模型原文。
  * 多模态消息格式（OpenAI 兼容）：content 是数组，图片和文字各占一项。
  * 走统一降级链：界面选中的模型排最前，其余按「DeepSeek 优先、GLM 兜底」；
  * 没填对应 Key 的端点直接跳过——一把 DeepSeek Key 就能完成拍照识别。
+ *
+ * 抽出来是因为有两类活：题目转录（transcribeImage）和学生手写过程的转录+批改。
+ * 重试、429 分类、Key 报错指引这些坑都在这一层，两处共用才不会各踩一遍。
  */
-export async function transcribeImage(
-  dataUrl: string,
+export async function visionChat(
+  images: string[],
+  prompt: string,
   onProgress?: ProgressFn,
   preferredModel?: string,
 ): Promise<string> {
@@ -388,9 +392,13 @@ export async function transcribeImage(
               {
                 role: 'user',
                 content: [
-                  // 图片用 data URL（base64）直接内嵌在请求里，不需要图床
-                  { type: 'image_url', image_url: { url: dataUrl } },
-                  { type: 'text', text: TRANSCRIBE_PROMPT },
+                  // 图片用 data URL（base64）直接内嵌在请求里，不需要图床。
+                  // 多张时按顺序排好（手写作答的两页：先上半页再下半页）
+                  ...images.map((url) => ({
+                    type: 'image_url' as const,
+                    image_url: { url },
+                  })),
+                  { type: 'text', text: prompt },
                 ],
               },
             ],
@@ -424,6 +432,23 @@ export async function transcribeImage(
   // 已经在 explain429 里翻译成人话了，这里不用再包一层（包了反而会
   // 把"余额不足"误说成"只是限流"）。
   throw lastError ?? new Error('所有识别模型都没能识别这张图');
+}
+
+/**
+ * 拍照识题入口：图片 base64 → 结构化题目文字。
+ * 只是 visionChat 的固定指令版本，行为与抽取前完全一致。
+ */
+export async function transcribeImage(
+  dataUrl: string,
+  onProgress?: ProgressFn,
+  preferredModel?: string,
+): Promise<string> {
+  return visionChat([dataUrl], TRANSCRIBE_PROMPT, onProgress, preferredModel);
+}
+
+/** 有没有能识图的 Key（DeepSeek 或智谱，二选一即可） */
+export function hasVisionKey(): boolean {
+  return getApiKey() !== '' || getVlKey() !== '';
 }
 
 // ---------------------------------------------------------------

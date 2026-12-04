@@ -124,11 +124,26 @@ export interface RecordInput {
  * 但如果它已经在库里（之前错过的），这次判对要更新 mastered。
  * 全新的题判对则直接忽略，不建条目（错题库只收错过的题）。
  */
+/**
+ * 作答记录的体积上限。
+ *
+ * 手写批改会把整份手写稿当"答案"传进来，动辄上千字；错题本又是 20 次 × N 道，
+ * 全量存下来会悄悄吃掉 localStorage 的 5MB 份额——那个池子是题本、错题库、
+ * 知识图谱共用的，撑满了是三个功能一起写不进去。
+ * 界面上只显示前 40 字，所以存 500 字足够回溯"当时写了什么"。
+ */
+const MAX_ANSWER_CHARS = 500;
+
+function capAnswer(s: string): string {
+  return s.length > MAX_ANSWER_CHARS ? `${s.slice(0, MAX_ANSWER_CHARS)}…` : s;
+}
+
 export function recordAttempt(input: RecordInput): WrongEntry[] {
   const entries = loadWrong();
   const key = input.prompt.trim();
   const idx = entries.findIndex((e) => e.prompt.trim() === key);
   const now = Date.now();
+  const answer = capAnswer(input.answer);
 
   // 新题 + 一次就做对 → 不入库
   if (idx < 0 && input.verdict === 'right') return entries;
@@ -136,7 +151,7 @@ export function recordAttempt(input: RecordInput): WrongEntry[] {
   if (idx >= 0) {
     const e = entries[idx];
     e.updatedAt = now;
-    e.attempts.push({ at: now, answer: input.answer, verdict: input.verdict });
+    e.attempts.push({ at: now, answer, verdict: input.verdict });
     // 只留最近 20 次，几百次记录没意义还占地方
     if (e.attempts.length > 20) e.attempts = e.attempts.slice(-20);
     e.lastResult = input.verdict;
@@ -166,7 +181,7 @@ export function recordAttempt(input: RecordInput): WrongEntry[] {
     sceneJson: input.sceneJson,
     chapter: input.chapter,
     notebookId: input.notebookId,
-    attempts: [{ at: now, answer: input.answer, verdict: input.verdict }],
+    attempts: [{ at: now, answer, verdict: input.verdict }],
     wrongCount: input.verdict === 'right' ? 0 : 1,
     lastResult: input.verdict,
     mastered: input.verdict === 'right',

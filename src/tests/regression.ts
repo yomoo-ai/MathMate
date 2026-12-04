@@ -38,6 +38,7 @@ import { buildFactSheet } from '../llm/factSheet';
 import { parseNumericAnswer, gradeFast, parseReadoutNumber } from '../llm/grader';
 import { loadWrong, recordAttempt, setMastered, importWrongBackup } from '../ui/wrongbook';
 import { kgKey, recordKnowledge } from '../llm/kgStore';
+import { normalizeTranscript, normalizeWorkReview } from '../llm/handwriting';
 import { evalVec3 } from '../protocol/expr';
 import type { Point3Object, Scene3D, Scene3DObject, Vec3 } from '../protocol/scene3d';
 import { CASES, CASES_3D, RENDER_CASES, type TestCase, type TestCase3D } from './cases';
@@ -741,6 +742,179 @@ function runVariantCases(): RowResult[] {
   return rows;
 }
 
+/**
+ * 手写批改（识别 → 批改两步）的纯函数部分。
+ *
+ * 只测「模型输出 → 结构化数据」这一段：真实的识图和批改要花调用、还得有照片，
+ * 回归里不跑。但这一段恰恰是最容易在模型抽风时崩的地方——
+ * 模型给什么形状都可能，洗不干净就会在界面上渲染出 undefined。
+ */
+function runHandwritingCases(): RowResult[] {
+  const rows: RowResult[] = [];
+  const add = (name: string, why: string, ok: boolean, detail: string) =>
+    rows.push({ name, why, gate: '手写批改', ok, detail });
+
+  // --- 转录：标准形状 ---
+  const t1 = normalizeTranscript({
+    lines: [
+      { text: '解：由题意得 $AB=AC$', confidence: 'high' },
+      { text: '$\\angle B=\\angle C$', confidence: 'low', note: '也可能是 $\\angle B=\\angle E$' },
+      { text: '所以 $\\triangle ABC$ 是等腰三角形', confidence: 'high' },
+    ],
+    unreadable: 1,
+  });
+  add(
+    '转录：标准 JSON 三行',
+    '识别稿的行序、行数就是学生核对时的基准，错一行后面全错位',
+    t1.lines.length === 3 &&
+      t1.lines[0].unsure === false &&
+      t1.lines[1].unsure === true &&
+      t1.text.split('\n').length === 3 &&
+      t1.unreadable === 1,
+    `${t1.lines.length} 行 · 没把握 ${t1.unsureLines.join(',')} · unreadable=${t1.unreadable}`,
+  );
+
+  // --- 转录：⟦看不清⟧ 自动标为不确定 ---
+  const t2 = normalizeTranscript({
+    lines: ['$x=⟦看不清⟧$', '$y=2$'],
+  });
+  add(
+    '转录：⟦看不清⟧ 自动标黄',
+    '模型不填 confidence 但写了看不清标记时，界面仍要提示学生核对——否则这个标记就白写了',
+    t2.lines[0].unsure === true && t2.lines[1].unsure === false && t2.unsureLines[0] === 1,
+    `unsureLines=${t2.unsureLines.join(',') || '空'}`,
+  );
+
+  // --- 转录：各种畸形输入都要兜住 ---
+  const t3 = normalizeTranscript(['第一行', '第二行']);
+  const t4 = normalizeTranscript({ lines: '甲\n乙' });
+  const t5 = normalizeTranscript('一行\n二行\n三行');
+  add(
+    '转录：数组 / 字符串 / 纯文本三种畸形输入',
+    '视觉模型不一定听话给 JSON，兜不住就是整页空白，学生以为功能坏了',
+    t3.lines.length === 2 && t4.lines.length === 2 && t5.lines.length === 3,
+    `数组 ${t3.lines.length} 行 · lines 字符串 ${t4.lines.length} 行 · 纯文本 ${t5.lines.length} 行`,
+  );
+
+  // --- 转录：空稿必须报错，不能静默返回空 ---
+  let emptyThrew = false;
+  try {
+    normalizeTranscript({ lines: [] });
+  } catch {
+    emptyThrew = true;
+  }
+  add(
+    '转录：空稿抛错而不是返回空数组',
+    '空稿如果放过去，第二步会拿一份空文本批改，模型就会照着题面编一份"过程"来点评',
+    emptyThrew,
+    emptyThrew ? '已抛错' : '竟然没抛错',
+  );
+
+  // --- 转录：行数上限 ---
+  const many = normalizeTranscript({
+    lines: Array.from({ length: 200 }, (_, i) => `第 ${i + 1} 行`),
+  });
+  add(
+    '转录：超长输出截到 60 行',
+    '模型抽风时会连续刷几百行，界面会被撑爆且没有任何教学意义',
+    many.lines.length === 60,
+    `实际 ${many.lines.length} 行`,
+  );
+
+  // --- 批改：verdict 归一化 ---
+  const r1 = normalizeWorkReview({ verdict: 'correct', expected: '4' }, 5);
+  const r2 = normalizeWorkReview({ verdict: '部分对', expected: '4', reason: '第二步漏了' }, 5);
+  const r3 = normalizeWorkReview({ result: '对' }, 5);
+  add(
+    '批改：verdict 三种写法归一化',
+    '模型爱用 correct / 部分对 / result 这些别名，认不出来就会把对的判成错',
+    r1.verdict === 'right' && r2.verdict === 'partial' && r3.verdict === 'right',
+    `${r1.verdict} / ${r2.verdict} / ${r3.verdict}`,
+  );
+
+  // --- 批改：建议 kind 白名单 ---
+  const r4 = normalizeWorkReview(
+    {
+      verdict: 'partial',
+      suggestions: [
+        { kind: 'symbol', line: 2, issue: 'l 与 1 同形', fix: '写成 $\\ell$' },
+        { kind: 'attitude', line: 3, issue: '字迹潦草', fix: '多练字' },
+        { kind: 'layout', line: 99, issue: '一行多式', fix: '分行写' },
+        { kind: 'logic' },
+      ],
+    },
+    12,
+  );
+  add(
+    '批改：建议只留三类，行号夹到范围内',
+    '白名单拦住"字迹潦草/态度不端"这类既伤人也教不了什么的评价；' +
+      '行号不夹就会显示"第 99 行"而稿子只有 12 行',
+    r4.suggestions.length === 2 &&
+      r4.suggestions[0].kind === 'symbol' &&
+      r4.suggestions[1].kind === 'layout' &&
+      r4.suggestions[1].line === 12 &&
+      r4.suggestions.every((s) => s.issue || s.fix),
+    `${r4.suggestions.length} 条 · ${r4.suggestions.map((s) => `${s.kind}@${s.line}`).join(' ')}`,
+  );
+
+  // --- 批改：判对时不给提示（提示是给没做出来的人的） ---
+  const r5 = normalizeWorkReview({ verdict: 'right', expected: '4', hint: '试着用中线' }, 3);
+  add(
+    '批改：判对时清空 hint',
+    '答对了还给"试着用中线"这种提示，学生会以为哪里还有问题',
+    r5.hint === '',
+    `hint="${r5.hint}"`,
+  );
+
+  // --- 批改：全空输入不产生 undefined ---
+  const r6 = normalizeWorkReview({}, 4);
+  add(
+    '批改：空对象也有完整兜底',
+    '模型返回 {} 时界面不能渲染出 undefined，也不能把"无结论"显示成"答对了"',
+    r6.verdict === 'wrong' &&
+      typeof r6.expected === 'string' &&
+      typeof r6.reason === 'string' &&
+      Array.isArray(r6.lineComments) &&
+      Array.isArray(r6.suggestions) &&
+      r6.firstErrorLine === 0,
+    `verdict=${r6.verdict} expected="${r6.expected}"`,
+  );
+
+  // --- 批改：逐行点评上限 ---
+  const r7 = normalizeWorkReview(
+    { verdict: 'wrong', lineComments: Array.from({ length: 20 }, (_, i) => ({ line: i + 1, comment: `问题 ${i + 1}` })) },
+    30,
+  );
+  add(
+    '批改：逐行点评最多 6 条',
+    '整篇每行都点评等于没点评——学生抓不住重点',
+    r7.lineComments.length === 6,
+    `${r7.lineComments.length} 条`,
+  );
+
+  // --- 手写稿入库要截断 ---
+  const longAnswer = `${'解：由题意得 AB=AC，所以 ∠B=∠C，'.repeat(40)}`;
+  recordAttempt({
+    title: '手写截断用例',
+    prompt: `【手写截断用例】${Date.now()}`,
+    sceneJson: '{}',
+    answer: longAnswer,
+    verdict: 'wrong',
+  });
+  const stored = loadWrong()[0];
+  add(
+    '错题库：手写稿入库截到 500 字',
+    '手写稿动辄上千字，20 次记录 × 多道题会把 5MB 的 localStorage 份额吃光，' +
+      '题本和知识图谱会一起写不进去',
+    !!stored &&
+      stored.attempts[0].answer.length <= 501 &&
+      stored.attempts[0].answer.endsWith('…'),
+    `原文 ${longAnswer.length} 字 → 存 ${stored?.attempts[0].answer.length ?? 0} 字`,
+  );
+
+  return rows;
+}
+
 export function runAll(): Report {  const rows = [
     ...CASES.map((c) => runOne(c, '2d')),
     ...CASES_3D.map((c) => runOne(c, '3d')),
@@ -754,6 +928,7 @@ export function runAll(): Report {  const rows = [
     ...runLearningCases(),
     ...runBankCases(),
     ...runSelfTestCases(),
+    ...runHandwritingCases(),
     ...runKgCases(),
     ...runVariantCases(),
     ...runRenderCases(),

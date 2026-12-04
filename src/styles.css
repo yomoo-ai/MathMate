@@ -3451,3 +3451,239 @@ body.present #kg-panel {
 #step-nav #step-pos {
   white-space: nowrap;
 }
+
+/* ============================================================
+   手写批改（自测区里的第二条路）
+   配色沿用自测区：低置信用 warn，建议按类别只给一个小标签，
+   不给整块底色——三条建议都染成一样的花色反而看不出重点。
+   ============================================================ */
+.st-photo-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 9px;
+}
+.st-photo-btn {
+  border: 1px dashed var(--border);
+  background: #fff;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.7;
+  padding: 3px 10px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.st-photo-btn:hover:not([disabled]) {
+  border-color: var(--accent-line);
+  color: var(--accent);
+  border-style: solid;
+}
+.st-photo-btn[disabled] {
+  opacity: 0.5;
+  cursor: default;
+}
+.st-photo-hint {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.st-photos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.st-photos[hidden] {
+  display: none;
+}
+.st-thumb {
+  position: relative;
+  width: 62px;
+  height: 62px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  background: #f7f8fa;
+}
+.st-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.st-thumb-x {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 16px;
+  height: 16px;
+  line-height: 14px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(20, 24, 33, 0.62);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+.st-thumb-add {
+  width: 62px;
+  height: 62px;
+  border: 1px dashed var(--border);
+  border-radius: var(--r-sm);
+  background: #fff;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.st-thumb-add:hover {
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+
+.st-stage {
+  margin-top: 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 9px 10px;
+  background: #fcfcfd;
+}
+.st-stage[hidden] {
+  display: none;
+}
+.st-stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.st-tip {
+  margin: 5px 0 7px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+.st-transcript {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 7px 9px;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--text);
+  background: #fff;
+  resize: vertical;
+}
+.st-transcript:focus {
+  outline: none;
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.st-unsure {
+  margin-top: 7px;
+  border-left: 2px solid var(--warn);
+  padding: 2px 0 2px 8px;
+}
+.st-unsure[hidden] {
+  display: none;
+}
+.st-unsure-head {
+  font-size: 10.5px;
+  color: var(--warn);
+  margin-bottom: 4px;
+}
+.st-unsure-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.6;
+  padding: 1px 0;
+  cursor: pointer;
+}
+.st-unsure-item:hover {
+  color: var(--accent);
+}
+.st-stage-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.st-stage-actions .btn {
+  margin-top: 0;
+  font-size: 11.5px;
+  padding: 4px 10px;
+}
+
+.st-sec {
+  margin: 10px 0 4px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.st-line {
+  display: flex;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.65;
+  margin-top: 2px;
+}
+.st-line b {
+  flex-shrink: 0;
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding-top: 2px;
+}
+.st-sugg {
+  margin-top: 6px;
+  padding-left: 8px;
+  border-left: 2px solid var(--border);
+  font-size: 12px;
+  line-height: 1.65;
+}
+.st-sugg.kind-symbol {
+  border-left-color: var(--accent);
+}
+.st-sugg.kind-logic {
+  border-left-color: var(--warn);
+}
+.st-sugg.kind-layout {
+  border-left-color: var(--text-3);
+}
+.st-kind {
+  display: inline-block;
+  margin-right: 6px;
+  border-radius: 999px;
+  padding: 0 6px;
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--text-2);
+  background: #eef1f6;
+}
+.st-sugg b {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+.st-issue {
+  color: var(--text);
+  margin-top: 1px;
+}
+.st-fix {
+  color: var(--accent);
+  margin-top: 1px;
+}

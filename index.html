@@ -154,11 +154,52 @@
                   />
                   <button class="btn primary" id="st-submit" type="button">提交</button>
                 </div>
+
+                <!-- 手写过程：拍/选 1~2 张，先出识别稿让人核对，再批改。
+                     中间这一步不是为了好看——它挡住"识别错被当成学生错"这类冤枉。 -->
+                <div class="st-photo-row">
+                  <button class="st-photo-btn" id="st-photo-btn" type="button">
+                    拍手写过程批改
+                  </button>
+                  <span class="st-photo-hint">最多 2 张 · 不留存</span>
+                </div>
+                <input id="st-photo-file" type="file" accept="image/*" multiple hidden />
+                <div class="st-photos" id="st-photos" hidden></div>
+
                 <div class="st-keynote msg" id="st-keynote" hidden></div>
                 <div class="st-result" id="st-result" hidden></div>
                 <button class="btn st-recheck" id="st-recheck" type="button" hidden>
                   判错了？让模型复核
                 </button>
+
+                <div class="st-stage" id="st-stage" hidden>
+                  <div class="st-stage-head">
+                    <span id="st-stage-title"></span>
+                    <button
+                      class="nb-icon-btn"
+                      id="st-stage-close"
+                      type="button"
+                      title="收起"
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <p class="st-tip" id="st-tip"></p>
+                  <textarea
+                    class="st-transcript"
+                    id="st-transcript"
+                    spellcheck="false"
+                    rows="6"
+                  ></textarea>
+                  <div class="st-unsure" id="st-unsure" hidden></div>
+                  <div class="st-stage-actions">
+                    <button class="btn primary" id="st-confirm" type="button">
+                      确认无误，开始批改
+                    </button>
+                    <button class="btn" id="st-retake" type="button">换照片</button>
+                  </div>
+                  <div class="st-result" id="st-work-result" hidden></div>
+                </div>
               </div>
             </div>
           </section>
