@@ -528,7 +528,7 @@ main {
 }
 
 .btn.primary:hover {
-  background: linear-gradient(180deg, #6d70f3, #5148ea);
+  background: linear-gradient(180deg, #f07a24, #d9530a);
   color: #fff;
   box-shadow: 0 4px 12px rgba(234, 88, 12, 0.34);
 }
@@ -3739,4 +3739,531 @@ body.present #kg-panel {
 .st-fix {
   color: var(--accent);
   margin-top: 1px;
+}
+
+/* ============================================================
+   布局 v2（方案 B）：左侧导航 + 顶栏场景胶囊 + 新题目板 + 视觉升级
+   只追加覆盖规则：原有 #panel 内各 section 的样式继续生效，
+   画布上的「问一问」「知识点」两个浮动件完全没动。
+   ============================================================ */
+
+/* ---------- 整体基调：暖米白，轻渐变 ---------------------------------- */
+body {
+  background:
+    radial-gradient(1100px 520px at 12% -8%, #fffaf3 0%, rgba(255, 250, 243, 0) 62%),
+    radial-gradient(900px 480px at 96% 0%, #fdf4ea 0%, rgba(253, 244, 234, 0) 55%),
+    var(--bg);
+  background-attachment: fixed;
+}
+
+/* ---------- 顶栏 ------------------------------------------------------ */
+#topbar {
+  height: 58px;
+  padding: 0 16px 0 18px;
+  gap: 16px;
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: saturate(170%) blur(14px);
+  border-bottom: 1px solid rgba(226, 219, 208, 0.75);
+}
+
+.brand {
+  gap: 9px;
+}
+
+.brand-name {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.brand .tag {
+  font-size: 11px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-weight: 500;
+}
+
+.topbar-center {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+/* 原下拉框退居幕后当数据源，界面上换成胶囊 */
+#scene-tabs {
+  display: none;
+}
+
+.scene-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 3px 2px;
+}
+.scene-pills::-webkit-scrollbar {
+  display: none;
+}
+
+.scene-pill {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.scene-pill:hover {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: var(--border);
+  color: var(--text);
+}
+.scene-pill.on {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.topbar-right {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.present-btn {
+  height: 32px;
+  padding: 0 15px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent);
+  background: #fff;
+  border: 1px solid var(--accent-line);
+  box-shadow: 0 1px 2px rgba(234, 88, 12, 0.08);
+}
+.present-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* ---------- 外壳与左侧导航 ------------------------------------------- */
+#shell {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+/* main 现在是 #shell 里的 flex 子项：不给 min-width:0 的话，
+   画布的内在宽度会把右栏挤出屏幕（窄屏会横向滚动） */
+#shell > main {
+  flex: 1;
+  min-width: 0;
+}
+
+#sidenav {
+  width: 74px;
+  flex: none;
+  margin: 12px 0 12px 12px;
+  padding: 10px 7px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(226, 219, 208, 0.85);
+  border-radius: 18px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.03), 0 10px 26px rgba(80, 50, 20, 0.05);
+}
+
+.nav-item {
+  position: relative;
+  width: 58px;
+  padding: 9px 0 7px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-3);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.nav-item .ni {
+  font-size: 17px;
+  line-height: 1;
+  color: var(--text-2);
+  font-variant-emoji: text;
+  transition: color 0.15s ease;
+}
+.nav-item:hover {
+  background: #f7f3ec;
+  color: var(--text);
+}
+.nav-item:hover .ni {
+  color: var(--text);
+}
+.nav-item.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.nav-item.on .ni {
+  color: var(--accent);
+}
+.nav-item.on::before {
+  content: "";
+  position: absolute;
+  left: -8px;
+  top: 13px;
+  bottom: 13px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.nav-item:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.22);
+}
+
+/* 「新题」是主操作：常亮橙底，不跟其他项抢软底 */
+.nav-new,
+.nav-new:hover,
+.nav-new.on {
+  background: linear-gradient(180deg, #f97a2b, #ea580c);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 4px 12px rgba(234, 88, 12, 0.28);
+}
+.nav-new .ni,
+.nav-new:hover .ni,
+.nav-new.on .ni,
+.nav-new.on .nl {
+  color: #fff;
+}
+.nav-new.on::before {
+  display: none;
+}
+.nav-new:hover {
+  filter: brightness(1.04);
+}
+.nav-new:disabled,
+.nav-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+  box-shadow: none;
+}
+
+.nav-sp {
+  flex: 1;
+}
+
+/* 徽章叠在图标右上角 */
+.nav-badge {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  min-width: 16px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 16px;
+  box-shadow: 0 0 0 2px #fff;
+}
+
+/* 投屏时侧栏和题目板一起让位（投屏只留图 + 参数 + 步骤） */
+body.present #sidenav,
+body.present #new-drawer {
+  display: none !important;
+}
+
+/* ---------- 新题目板（浮在画布左侧的抽屉） --------------------------- */
+#new-drawer {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  bottom: 12px;
+  width: min(348px, calc(100% - 24px));
+  z-index: 14;
+  display: flex;
+  flex-direction: column;
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 14px 36px rgba(60, 40, 20, 0.14);
+  overflow: hidden;
+}
+#new-drawer[hidden] {
+  display: none;
+}
+
+.nd-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 13px 12px 9px 15px;
+}
+.nd-title {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.nd-sub {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nd-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 0 12px 10px;
+  padding: 3px;
+  background: #f5f0e8;
+  border-radius: 11px;
+}
+.nd-tab {
+  flex: 1;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.nd-tab:hover {
+  color: var(--text);
+}
+.nd-tab.on {
+  background: #fff;
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.1);
+}
+
+.nd-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 12px 14px;
+}
+.nd-body::-webkit-scrollbar {
+  width: 8px;
+}
+.nd-body::-webkit-scrollbar-thumb {
+  background: #d7cec0;
+  border-radius: 999px;
+  border: 2px solid #fff;
+}
+.nd-pane[hidden] {
+  display: none;
+}
+
+.nd-pane section {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 13px 14px;
+  margin-bottom: 10px;
+}
+.nd-pane section h3 {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-3);
+  letter-spacing: 0.04em;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.nd-pane section h3::before {
+  content: "";
+  width: 3px;
+  height: 11px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #fb923c, #ea580c);
+  flex: none;
+}
+
+.nd-note {
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--text-2);
+  background: #fbf7f1;
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  padding: 9px 11px;
+  margin-bottom: 12px;
+}
+.nd-label {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin: 0 0 5px;
+}
+
+.nd-keynote {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  background: #fff8f0;
+  border: 1px solid var(--accent-line);
+  border-radius: 11px;
+  padding: 8px 11px;
+  margin-bottom: 10px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.nd-keynote:hover {
+  background: #fff2e3;
+}
+.nd-keynote-go {
+  margin-left: auto;
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 题目板里的调试折叠区：不再套 #panel 的卡片壳 */
+.nd-pane .tools-group {
+  margin-top: 14px;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: none;
+}
+.nd-pane .tools-group > summary {
+  padding: 11px 13px;
+}
+.nd-pane .tools-group > section {
+  margin: 8px;
+  padding: 11px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+/* ---------- 右侧讲解栏：视觉升级 ------------------------------------ */
+#panel {
+  width: 356px;
+  padding: 1px 4px 6px 0;
+  gap: 12px;
+}
+
+#panel section {
+  border: 1px solid rgba(228, 221, 210, 0.9);
+  border-radius: 16px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.025), 0 8px 22px rgba(80, 50, 20, 0.04);
+  padding: 15px 16px;
+}
+
+#panel #scene-info {
+  background: linear-gradient(165deg, #ffffff 0%, #fff8f0 100%) !important;
+  border-color: #f0e3d2 !important;
+}
+#panel #scene-info h2 {
+  font-size: 16.5px;
+}
+#panel #step-panel {
+  background: linear-gradient(180deg, #fffefe 0%, #ffffff 100%);
+  border-color: rgba(240, 227, 210, 0.95);
+}
+#panel section h3 {
+  margin-bottom: 11px;
+}
+
+/* 右侧滚动条也换成暖灰，不再是一根冷灰条 */
+#panel::-webkit-scrollbar-thumb {
+  background: #d9d0c2;
+  border-color: var(--bg);
+}
+#panel::-webkit-scrollbar-thumb:hover {
+  background: #c8bdac;
+}
+
+/* ---------- 按钮质感微调 --------------------------------------------- */
+.btn {
+  border-radius: 10px;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease,
+    box-shadow 0.15s ease, transform 0.08s ease;
+}
+.btn:hover {
+  background: #fffbf6;
+}
+
+/* ---------- 窄屏兜底 -------------------------------------------------- */
+@media (max-width: 1280px) {
+  #panel {
+    width: 324px;
+  }
+  #sidenav {
+    width: 66px;
+    margin-left: 10px;
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+  .nav-item {
+    width: 54px;
+  }
+}
+
+@media (max-width: 920px) {
+  #sidenav {
+    width: 50px;
+    margin: 10px 0 10px 10px;
+    padding: 8px 4px;
+  }
+  .nav-item {
+    width: 42px;
+    padding: 7px 0 5px;
+  }
+  .nav-item .nl {
+    display: none;
+  }
+  .nav-item .ni {
+    font-size: 16px;
+  }
+  .nav-badge {
+    top: 2px;
+    right: 2px;
+  }
+  .brand .tag {
+    display: none;
+  }
+  #panel {
+    width: 100%;
+  }
 }

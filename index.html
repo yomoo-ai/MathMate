@@ -9,32 +9,154 @@
     <div id="app">
       <header id="topbar">
         <div class="brand">
-          MathMate Web <span class="tag">GeometryJSON 教学骨架</span>
+          <span class="brand-name">MathMate</span>
+          <span class="tag">几何教学</span>
+        </div>
+        <!-- 演示场景：胶囊导航（数据源仍是下面隐藏的 select，原有逻辑不动） -->
+        <div class="topbar-center">
+          <div id="scene-pills" class="scene-pills" role="tablist" aria-label="演示场景"></div>
+          <select id="scene-tabs" title="切换演示场景" tabindex="-1" aria-hidden="true"></select>
         </div>
         <div class="topbar-right">
-          <!-- 演示场景收进下拉框：不占一长条；功能面板每个场景都一样 -->
-          <div class="scene-picker">
-            <span class="scene-picker-label">演示场景</span>
-            <select id="scene-tabs" title="切换演示场景"></select>
-          </div>
-          <button class="btn notebook-btn" id="notebook-btn">
-            我的题本 <span class="nb-badge" id="nb-badge" hidden>0</span>
-          </button>
-          <!-- 错题本是独立存储：题本被清空，错题记录也还在 -->
-          <button class="btn notebook-btn" id="wrongbook-btn">
-            错题本 <span class="nb-badge" id="wb-badge" hidden>0</span>
-          </button>
-          <button class="btn notebook-btn" id="kg-btn" title="看知识点之间的关联，越常用的知识点越大">
-            知识图谱
-          </button>
           <!-- 投屏模式：讲台上只用图 + 步骤，字要大、控件要少 -->
           <button class="btn present-btn" id="present-btn" title="投屏模式：大字号、方向键翻步、Esc 退出">
             投屏
           </button>
         </div>
       </header>
-      <main>
-        <div id="canvas-container">
+      <div id="shell">
+        <!-- 左侧导航：功能入口固定在侧边，画布与讲解留给学习 -->
+        <nav id="sidenav" aria-label="主导航">
+          <button class="nav-item nav-new" id="nav-new" title="新建题目：描述生成或拍照识题">
+            <span class="ni">＋</span><span class="nl">新题</span>
+          </button>
+          <button class="nav-item on" id="nav-learn" title="回到学习视图（收起浮层）">
+            <span class="ni">▦</span><span class="nl">学习</span>
+          </button>
+          <button class="nav-item" id="notebook-btn" title="我的题本">
+            <span class="ni">▤</span><span class="nl">题本</span>
+            <span class="nb-badge nav-badge" id="nb-badge" hidden>0</span>
+          </button>
+          <!-- 错题本是独立存储：题本被清空，错题记录也还在 -->
+          <button class="nav-item" id="wrongbook-btn" title="我的错题">
+            <span class="ni">✕</span><span class="nl">错题</span>
+            <span class="nb-badge nav-badge" id="wb-badge" hidden>0</span>
+          </button>
+          <button class="nav-item" id="kg-btn" title="看知识点之间的关联，越常用的知识点越大">
+            <span class="ni">◉</span><span class="nl">图谱</span>
+          </button>
+          <button class="nav-item" id="nav-video" title="把当前题目的分步讲解做成自动播放的视频">
+            <span class="ni">▷</span><span class="nl">视频</span>
+          </button>
+          <div class="nav-sp"></div>
+          <button class="nav-item" id="nav-settings" title="API Key 与开发者设置">
+            <span class="ni">⚙︎</span><span class="nl">设置</span>
+          </button>
+        </nav>
+        <main>
+          <div id="canvas-container">
+            <!-- 新题目板：描述生成 / 拍照识题 / API Key 与调试。
+                 浮在画布左侧（不改变画布尺寸），关掉后仍是原来的学习视图 -->
+            <div id="new-drawer" hidden>
+              <div class="nd-head">
+                <span class="nd-title" id="nd-title">新题</span>
+                <span class="nd-sub" id="nd-sub">描述生成 · 拍照识题</span>
+                <button class="nb-icon-btn" id="nd-close" type="button" title="收起">×</button>
+              </div>
+              <div class="nd-tabs" role="tablist">
+                <button class="nd-tab on" id="nd-tab-gen" type="button" data-pane="gen">生成题目</button>
+                <button class="nd-tab" id="nd-tab-set" type="button" data-pane="set">设置 · Key</button>
+              </div>
+              <div class="nd-body">
+                <div class="nd-pane" id="nd-pane-gen">
+                  <div class="nd-keynote" id="nd-keynote" role="button" tabindex="0">
+                    <span id="nd-keynote-text">Key 存在本机浏览器里 · 去「设置 · Key」填写或更换</span>
+                    <span class="nd-keynote-go">去设置 ›</span>
+                  </div>
+                  <!-- LLM 生成：常驻在「新题」里，Key 输入挪到设置页 -->
+                  <section id="llm-section">
+                    <h3>描述生成</h3>
+                    <div class="llm-mode">
+                      <label>
+                        <input type="checkbox" id="solid-mode" />
+                        立体几何（3D）
+                      </label>
+                      <span class="msg" style="margin: 0">勾上后按立体几何解析：顶点/棱/面</span>
+                    </div>
+                    <textarea
+                      id="llm-prompt"
+                      rows="3"
+                      placeholder="用一句话描述场景，例如：画一个开口向下的抛物线，顶点在 (2, 3)；勾上「立体几何」后可写：画一个棱长 2 的正方体 ABCD-A₁B₁C₁D₁"
+                    ></textarea>
+                    <div>
+                      <button class="btn primary" id="llm-btn">生成场景</button>
+                    </div>
+                    <div id="llm-output" class="msg"></div>
+                    <details id="llm-log" class="llm-log" hidden>
+                      <summary>生成过程</summary>
+                      <pre id="llm-log-body"></pre>
+                    </details>
+                    <div id="llm-report" class="issue-report"></div>
+                  </section>
+
+                  <section id="ocr-section">
+                    <h3>拍照识题</h3>
+                    <!-- 原生 file 控件太不显眼，包成「＋ 添加题目图片」按钮 -->
+                    <label class="file-pick" for="ocr-file">
+                      <span class="file-pick-btn">＋ 添加题目图片</span>
+                      <span id="ocr-file-name" class="file-pick-name">未选择图片</span>
+                    </label>
+                    <input id="ocr-file" type="file" accept="image/*" hidden />
+                    <select id="vl-model">
+                      <option value="glm-4.6v-flash">GLM-4.6V-Flash（默认，几何图标记识别更准）</option>
+                      <option value="glm-4v-flash">GLM-4V-Flash（快，稳定免费）</option>
+                      <option value="deepseek-flash">DeepSeek Flash（只填了一个 Key 时的选择）</option>
+                    </select>
+                    <img id="ocr-preview" alt="" hidden />
+                    <div>
+                      <button class="btn primary" id="ocr-btn">识别题目并生成场景</button>
+                    </div>
+                    <div id="ocr-output" class="msg"></div>
+                  </section>
+                </div>
+
+                <div class="nd-pane" id="nd-pane-set" hidden>
+                  <div class="nd-note">
+                    Key 只保存在这台电脑的浏览器里，不会随题目上传。填一次即可，换题不用重填。
+                  </div>
+                  <label class="nd-label" for="llm-key">DeepSeek API Key（描述生成 / 讲解 / 批改都用它）</label>
+                  <input
+                    id="llm-key"
+                    type="password"
+                    placeholder="DeepSeek API Key（sk-…）"
+                    autocomplete="off"
+                  />
+                  <label class="nd-label" for="vl-key">视觉模型 Key（可选，留空则复用上面那把 Key）</label>
+                  <input
+                    id="vl-key"
+                    type="password"
+                    placeholder="智谱 Key（可留空，留空用上面那把 DeepSeek Key）"
+                    autocomplete="off"
+                  />
+
+                  <!-- JSON 演示是开发者调试工具：折叠收起，不占常用空间 -->
+                  <details id="tools-group" class="tools-group">
+                    <summary>场景 JSON 演示（开发者调试）<span class="tools-arrow">▾</span></summary>
+                    <section>
+                      <p class="msg" style="margin: 0 0 8px">
+                        下面的 JSON 就是驱动画面生成的「场景数据」。将来它由 LLM 生成，现在可以先手改试试。
+                      </p>
+                      <textarea id="json-input" spellcheck="false"></textarea>
+                      <div>
+                        <button class="btn primary" id="json-parse-btn">解析并渲染</button>
+                      </div>
+                      <div id="json-error" class="msg"></div>
+                      <div id="json-report" class="issue-report"></div>
+                    </section>
+                  </details>
+                </div>
+              </div>
+            </div>
           <!-- 画布列：上边是画布舞台，下边是答疑抽屉。
                两者是纵向 flex 兄弟——答疑面板展开时舞台变矮，图跟着重排，
                不会被面板压住下半截 -->
@@ -204,81 +326,9 @@
             </div>
           </section>
 
-          <!-- LLM 生成与拍照识题是核心功能：常驻显示，Key 输入与报错反馈随时可见 -->
-          <section>
-            <h3>LLM 场景生成</h3>
-            <input
-              id="llm-key"
-              type="password"
-              placeholder="DeepSeek API Key（sk-…）"
-              autocomplete="off"
-            />
-            <div class="llm-mode">
-              <label>
-                <input type="checkbox" id="solid-mode" />
-                立体几何（3D）
-              </label>
-              <span class="msg" style="margin: 0">勾上后按立体几何解析：顶点/棱/面</span>
-            </div>
-            <textarea
-              id="llm-prompt"
-              rows="3"
-              placeholder="用一句话描述场景，例如：画一个开口向下的抛物线，顶点在 (2, 3)；勾上「立体几何」后可写：画一个棱长 2 的正方体 ABCD-A₁B₁C₁D₁"
-            ></textarea>
-            <div>
-              <button class="btn primary" id="llm-btn">生成场景</button>
-            </div>
-            <div id="llm-output" class="msg"></div>
-            <details id="llm-log" class="llm-log" hidden>
-              <summary>生成过程</summary>
-              <pre id="llm-log-body"></pre>
-            </details>
-            <div id="llm-report" class="issue-report"></div>
-          </section>
-
-          <section>
-            <h3>拍照输入</h3>
-            <input
-              id="vl-key"
-              type="password"
-              placeholder="智谱 Key（可留空，留空用上面那把 DeepSeek Key）"
-              autocomplete="off"
-            />
-            <!-- 原生 file 控件太不显眼，包成「＋ 添加题目图片」按钮 -->
-            <label class="file-pick" for="ocr-file">
-              <span class="file-pick-btn">＋ 添加题目图片</span>
-              <span id="ocr-file-name" class="file-pick-name">未选择图片</span>
-            </label>
-            <input id="ocr-file" type="file" accept="image/*" hidden />
-            <select id="vl-model">
-              <option value="glm-4.6v-flash">GLM-4.6V-Flash（默认，几何图标记识别更准）</option>
-              <option value="glm-4v-flash">GLM-4V-Flash（快，稳定免费）</option>
-              <option value="deepseek-flash">DeepSeek Flash（只填了一个 Key 时的选择）</option>
-            </select>
-            <img id="ocr-preview" alt="" hidden />
-            <div>
-              <button class="btn primary" id="ocr-btn">识别题目并生成场景</button>
-            </div>
-            <div id="ocr-output" class="msg"></div>
-          </section>
-
-          <!-- JSON 演示是开发者调试工具：折叠收起，不占常用空间 -->
-          <details id="tools-group" class="tools-group">
-            <summary>场景 JSON 演示（开发者调试）<span class="tools-arrow">▾</span></summary>
-            <section>
-              <p class="msg" style="margin: 0 0 8px">
-                下面的 JSON 就是驱动画面生成的「场景数据」。将来它由 LLM 生成，现在可以先手改试试。
-              </p>
-              <textarea id="json-input" spellcheck="false"></textarea>
-              <div>
-                <button class="btn primary" id="json-parse-btn">解析并渲染</button>
-              </div>
-              <div id="json-error" class="msg"></div>
-              <div id="json-report" class="issue-report"></div>
-            </section>
-          </details>
         </aside>
       </main>
+      </div>
     </div>
     <!-- 知识点图谱：居中大弹层。看关系是"专门看一眼"的事，不适合挤在侧栏 -->
     <div id="kg-panel" hidden>

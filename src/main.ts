@@ -112,7 +112,58 @@ function refreshCoverage(scene: AnyScene) {
   const constraints = (scene as { constraints?: unknown[] }).constraints;
   verifyPanel.update(auditCoverage(constraints, verifyAny(scene)));
 }
-const tabsEl = $<HTMLSelectElement>('scene-tabs'); // 演示场景下拉框
+const tabsEl = $<HTMLSelectElement>('scene-tabs'); // 演示场景下拉框（隐藏的数据源）
+const pillsEl = $<HTMLElement>('scene-pills'); // 演示场景胶囊（可见层）
+
+/**
+ * 设置当前演示场景值，并同步胶囊高亮。
+ * 所有原来直接写 `tabsEl.value = …` 的地方都改走这里，避免胶囊和 select 脱节。
+ */
+function setSceneTab(value: string): void {
+  tabsEl.value = value;
+  syncScenePills();
+}
+
+/** 让胶囊高亮跟上 select 的当前值；选中的胶囊自动滚进可视区（只横向滚，不带动整页） */
+function syncScenePills(): void {
+  const cur = tabsEl.value;
+  for (const b of Array.from(pillsEl.querySelectorAll<HTMLButtonElement>('.scene-pill'))) {
+    const on = b.dataset.key === cur;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+    if (on) {
+      const left = b.offsetLeft;
+      const right = left + b.offsetWidth;
+      if (left < pillsEl.scrollLeft) pillsEl.scrollLeft = Math.max(0, left - 8);
+      else if (right > pillsEl.scrollLeft + pillsEl.clientWidth) {
+        pillsEl.scrollLeft = right - pillsEl.clientWidth + 8;
+      }
+    }
+  }
+}
+
+/** 用 select 里的演示场景选项生成胶囊；点胶囊等价于选中 select 并触发 change */
+function buildScenePills(): void {
+  pillsEl.innerHTML = '';
+  for (const opt of Array.from(tabsEl.options)) {
+    if (!opt.value) continue; // 占位项「自定义题目」不占胶囊位
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'scene-pill';
+    b.dataset.key = opt.value;
+    b.textContent = opt.textContent ?? opt.value;
+    b.title = opt.textContent ?? opt.value;
+    b.setAttribute('role', 'tab');
+    b.addEventListener('click', () => {
+      if (tabsEl.value === opt.value) return;
+      setSceneTab(opt.value);
+      // 走原有的 change 逻辑：加载场景、清题面、写 URL
+      tabsEl.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    pillsEl.appendChild(b);
+  }
+  syncScenePills();
+}
 const infoEl = $('scene-info');
 const paramsEl = $('params');
 const readoutsEl = $('readouts');
@@ -486,10 +537,12 @@ function setupSteps(steps: StepDef[] | undefined) {
     $('step-pos').textContent = '';
     $('step-title').textContent = '本场景暂无分步讲解';
     $('step-text').innerHTML =
-      '<p class="msg" style="margin:0">用「LLM 生成」或「拍照识题」做出的题目会自动带分步讲解。</p>';
+      '<p class="msg" style="margin:0">在左侧「新题」里描述或拍照生成题目，会自动带分步讲解。</p>';
     prevBtn.disabled = true;
     nextBtn.disabled = true;
     videoBtn.disabled = true;
+    const navVideo = document.getElementById('nav-video') as HTMLButtonElement | null;
+    if (navVideo) navVideo.disabled = true;
     renderer.setStep(-1);
     renderer3d?.setStep(-1);
     return;
@@ -498,6 +551,8 @@ function setupSteps(steps: StepDef[] | undefined) {
   prevBtn.disabled = false;
   nextBtn.disabled = false;
   videoBtn.disabled = false;
+  const navVideoOn = document.getElementById('nav-video') as HTMLButtonElement | null;
+  if (navVideoOn) navVideoOn.disabled = false;
   stepIndex = 0;
   showStep();
 }
@@ -821,7 +876,7 @@ function loadEntry(entry: SceneEntry) {
   // 用户主动换场景：在飞的生成请求作废，别让它回来把这张图冲掉
   cancelPendingGeneration();
   // 下拉框同步选中项
-  tabsEl.value = entry.key;
+  setSceneTab(entry.key);
   // 场景写进 URL：刷新后停在原场景，不用每次从「二次函数」重新点
   try {
     history.replaceState(null, '', `#${entry.key}`);
@@ -972,6 +1027,8 @@ for (const entry of sceneRegistry) {
   opt.textContent = entry.name;
   tabsEl.appendChild(opt);
 }
+// 选项齐了，同步生成顶栏的胶囊导航（初始高亮由下面的 loadEntry 负责）
+buildScenePills();
 // 用户在下拉框里换场景 = 切换到对应内置演示
 tabsEl.addEventListener('change', () => {
   const target = sceneRegistry.find((e) => e.key === tabsEl.value);
@@ -980,6 +1037,7 @@ tabsEl.addEventListener('change', () => {
     llmPromptInput.value = '';
     loadEntry(target);
   }
+  syncScenePills();
 });
 // 初始场景：优先取 URL 里的 #key（刷新后停在原场景），否则用第一个。
 // 也认 ?scene=key —— 无头截图/分享链接时 hash 有时会被丢掉，查询参数更可靠。
@@ -1005,7 +1063,7 @@ $('json-parse-btn').addEventListener('click', () => {
     cancelPendingGeneration();
     applyScene(result.scene);
     // 自定义 JSON 不属于任何内置演示 → 下拉框回到占位项
-    tabsEl.value = '';
+    setSceneTab('');
   } else {
     jsonError.textContent = '解析失败：\n' + result.errors.join('\n');
     jsonError.className = 'msg error';
@@ -1069,7 +1127,7 @@ function openFromNotebook(entry: NotebookEntry) {
   llmPromptInput.value = entry.prompt;
   applyScene(result.scene);
   jsonInput.value = JSON.stringify(result.scene, null, 2);
-  tabsEl.value = ''; // 题本里的存档不是内置演示 → 下拉框回到占位项
+  setSceneTab(''); // 题本里的存档不是内置演示 → 下拉框回到占位项
   llmOutput.className = 'msg';
   llmOutput.textContent = `✓ 已从题本打开「${result.scene.meta.title}」`;
   notebook.close();
@@ -1129,7 +1187,7 @@ function openFromWrongbook(entry: WrongEntry) {
   llmPromptInput.value = entry.prompt;
   applyScene(result.scene);
   jsonInput.value = JSON.stringify(result.scene, null, 2);
-  tabsEl.value = '';
+  setSceneTab('');
   llmOutput.className = 'msg';
   llmOutput.textContent = `✓ 已从错题本打开「${entry.title}」——上次错了，这次重做一遍。`;
   wrongbook.close();
@@ -1236,7 +1294,7 @@ async function generateScene(prompt: string, source: NotebookSource = 'text') {
     applyScene(scene, true, false, guarded.notice);
     // 生成的场景同步填进 JSON 演示框——能看到模型到底输出了什么
     jsonInput.value = JSON.stringify(scene, null, 2);
-    tabsEl.value = ''; // 生成的是自定义题目 → 下拉框回到占位项
+    setSceneTab(''); // 生成的是自定义题目 → 下拉框回到占位项
     // 自动存进题本：同一道题再生成只覆盖那一条，不会越堆越多。
     // 章节先由程序从约束反推（即时可用）；知识点的 LLM 回来后若给出
     // 更准的章节，autoFillChapter 会补上（onChapter 那条线）
@@ -1379,7 +1437,7 @@ ocrBtn.addEventListener('click', async () => {
     );
     // 识别结果填进文字输入框——你可以先人工核对/修改，再点生成
     llmPromptInput.value = text;
-    ocrOutput.textContent += `\n✓ 识别完成，已填入「LLM 场景生成」的输入框：\n${text}`;
+    ocrOutput.textContent += `\n✓ 识别完成，已填入「新题」的输入框：\n${text}`;
     ocrOutput.textContent += '\n→ 正在用识别结果生成场景……';
     // 第②环：与手打文字完全相同的生成流水线（含校验、体检、重试）
     await generateScene(text, 'photo');
@@ -1398,3 +1456,105 @@ function escapeHtml(s: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
+
+// ---------------------------------------------------------------
+// 左侧导航 + 新题目板（布局方案 B：入口收进侧栏，画布与讲解留给学习）
+//
+// 题本 / 错题本 / 窗口的开关仍由各自模块控制（切 hidden 属性），
+// 这里只负责「新题 / 设置」抽屉，以及让侧栏高亮跟着实际开关状态走。
+// 「问一问」「知识点」两个浮动件挂在画布上，不在这里管、也未被挪动。
+// ---------------------------------------------------------------
+type DrawerPane = 'gen' | 'set';
+const newDrawer = $<HTMLElement>('new-drawer');
+const ndSub = $<HTMLElement>('nd-sub');
+const ndPaneGen = $<HTMLElement>('nd-pane-gen');
+const ndPaneSet = $<HTMLElement>('nd-pane-set');
+const navNew = $<HTMLButtonElement>('nav-new');
+const navSettings = $<HTMLButtonElement>('nav-settings');
+
+function switchDrawerPane(pane: DrawerPane): void {
+  for (const tab of Array.from(document.querySelectorAll<HTMLButtonElement>('.nd-tab'))) {
+    const on = tab.dataset.pane === pane;
+    tab.classList.toggle('on', on);
+    tab.setAttribute('aria-selected', on ? 'true' : 'false');
+  }
+  ndPaneGen.hidden = pane !== 'gen';
+  ndPaneSet.hidden = pane !== 'set';
+  if (ndSub) ndSub.textContent = pane === 'gen' ? '描述生成 · 拍照识题' : 'API Key · 开发者调试';
+}
+
+function openNewDrawer(pane: DrawerPane = 'gen'): void {
+  // 同一时间只留一个左侧浮层，免得题本和新题目板叠在一起
+  notebook.close();
+  wrongbook.close();
+  newDrawer.hidden = false;
+  switchDrawerPane(pane);
+  syncNavActive();
+}
+
+function closeNewDrawer(): void {
+  if (newDrawer.hidden) return;
+  newDrawer.hidden = true;
+  syncNavActive();
+}
+
+/** 侧栏高亮：学习 / 新题 / 题本 / 错题 互斥，反映当前打开的是谁 */
+function syncNavActive(): void {
+  const states: Array<[string, boolean]> = [
+    ['nav-new', !newDrawer.hidden],
+    ['notebook-btn', !$('notebook').hidden],
+    ['wrongbook-btn', !$('wrongbook').hidden],
+  ];
+  for (const [id, on] of states) $(id).classList.toggle('on', on);
+  $('nav-learn').classList.toggle('on', !states.some(([, on]) => on));
+}
+
+navNew.addEventListener('click', () => {
+  if (!newDrawer.hidden && !ndPaneGen.hidden) closeNewDrawer();
+  else openNewDrawer('gen');
+});
+navSettings.addEventListener('click', () => {
+  if (!newDrawer.hidden && !ndPaneSet.hidden) closeNewDrawer();
+  else openNewDrawer('set');
+});
+$('nav-learn').addEventListener('click', () => {
+  closeNewDrawer();
+  notebook.close();
+  wrongbook.close();
+});
+$('nav-video').addEventListener('click', () => {
+  const btn = $<HTMLButtonElement>('step-video');
+  if (!btn.disabled) btn.click();
+});
+$('nd-close').addEventListener('click', closeNewDrawer);
+for (const tab of Array.from(document.querySelectorAll<HTMLButtonElement>('.nd-tab'))) {
+  tab.addEventListener('click', () => switchDrawerPane(tab.dataset.pane === 'set' ? 'set' : 'gen'));
+}
+// 生成页顶部的 Key 提示条：点一下直接跳到设置页
+$('nd-keynote').addEventListener('click', () => switchDrawerPane('set'));
+$('nd-keynote').addEventListener('keydown', (ev) => {
+  const e = ev as KeyboardEvent;
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    switchDrawerPane('set');
+  }
+});
+// 题目板打开时，点题本/错题本入口要让位（原有 toggle 监听照常生效，这里只补收抽屉）
+notebookBtn.addEventListener('click', () => closeNewDrawer());
+wrongbookBtn.addEventListener('click', () => closeNewDrawer());
+
+// 题本/错题本模块自己切 hidden——用 MutationObserver 把变化同步给侧栏高亮
+const navObserver = new MutationObserver(syncNavActive);
+for (const el of [newDrawer, $('notebook'), $('wrongbook')]) {
+  navObserver.observe(el, { attributes: true, attributeFilter: ['hidden'] });
+}
+syncNavActive();
+
+// Esc 关闭题目板（输入框里按 Esc 不拦，免得打断输入/输入法）
+window.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape' || newDrawer.hidden) return;
+  const t = ev.target as HTMLElement | null;
+  const tag = t?.tagName ?? '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable) return;
+  closeNewDrawer();
+});
