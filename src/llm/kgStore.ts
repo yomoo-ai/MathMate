@@ -28,6 +28,12 @@ const MAX_NODES = 600;
 const MAX_EDGES = 3000;
 /** 每个节点记住多少道相关题（用于点击后列题） */
 const MAX_PROBLEMS = 30;
+/** 最多缓存多少条边的「关系说明」（用户点过才产生，按时间淘汰最久的） */
+const MAX_NOTES = 300;
+/** 关系说明三段各自的长度上限（与 llm/kgRelation.ts 保持一致，这里是兜底防线） */
+const NOTE_LINK_MAX = 60;
+const NOTE_USE_MAX = 90;
+const NOTE_MISUSE_MAX = 60;
 
 export interface KgProblemRef {
   /** 题面去重键（题面文字 hash 后的短串） */
@@ -53,6 +59,23 @@ export interface KgNode {
   problems: KgProblemRef[];
 }
 
+/**
+ * 边上的关系说明：用户点开连线时由模型生成，缓存在这里避免每次点都花钱。
+ *
+ * count 记的是「生成时这条边共现了多少道题」。之后有新题让 count 变大，
+ * 旧说明可能已经没覆盖新题——UI 据此提示「有新题加入，可刷新」，但不自动重算。
+ */
+export interface KgEdgeNote {
+  /** 通用衔接：这两点通常怎么接力 */
+  link: string;
+  /** 结合共现题的具体配合（可能为空） */
+  use: string;
+  /** 常见误用 / 易混点 */
+  misuse: string;
+  at: number;
+  count: number;
+}
+
 export interface KgEdge {
   /** 两端节点 key，字典序小的在前——保证 a|b 唯一 */
   a: string;
@@ -61,6 +84,8 @@ export interface KgEdge {
   count: number;
   /** 贡献过这条边的题（判重 + 列题） */
   problems: KgProblemRef[];
+  /** 关系说明（模型按需生成，缓存） */
+  note?: KgEdgeNote;
 }
 
 export interface KgData {
@@ -132,6 +157,27 @@ export function loadKg(): KgData {
     for (const e of edges) {
       e.count = Number(e.count) || 0;
       e.problems = Array.isArray(e.problems) ? e.problems : [];
+      // note 是后加字段：老数据没有；坏掉的 note 只丢 note 不丢边
+      const nt = e.note as unknown;
+      if (nt && typeof nt === 'object') {
+        const o = nt as Record<string, unknown>;
+        const link = typeof o.link === 'string' ? o.link.slice(0, NOTE_LINK_MAX) : '';
+        const use = typeof o.use === 'string' ? o.use.slice(0, NOTE_USE_MAX) : '';
+        const misuse = typeof o.misuse === 'string' ? o.misuse.slice(0, NOTE_MISUSE_MAX) : '';
+        if (link || use || misuse) {
+          e.note = {
+            link,
+            use,
+            misuse,
+            at: Number(o.at) || 0,
+            count: Number(o.count) || 0,
+          };
+        } else {
+          delete e.note;
+        }
+      } else {
+        delete e.note;
+      }
     }
     return { v: SCHEMA_VERSION, nodes, edges };
   } catch {
@@ -258,6 +304,49 @@ export function recordKnowledge(input: RecordKnowledgeInput): { data: KgData; ch
   prune(data);
   persist(data);
   return { data, changed };
+}
+
+/** 按两端 key 找边（顺序无关：传 A,B 或 B,A 都行） */
+export function getEdge(data: KgData, a: string, b: string): KgEdge | undefined {
+  const [x, y] = a < b ? [a, b] : [b, a];
+  return data.edges.find((e) => e.a === x && e.b === y);
+}
+
+/**
+ * 写入一条边的关系说明（缓存）。
+ * 边不存在、或者三段全空时不写；超过 MAX_NOTES 条时淘汰最久没生成的那条。
+ */
+export function setEdgeNote(
+  a: string,
+  b: string,
+  rel: { link?: string; use?: string; misuse?: string; count?: number; at?: number },
+): KgData {
+  const data = loadKg();
+  const [x, y] = a < b ? [a, b] : [b, a];
+  const edge = data.edges.find((e) => e.a === x && e.b === y);
+  if (!edge) return data;
+  const link = (rel.link ?? '').trim().slice(0, NOTE_LINK_MAX);
+  const use = (rel.use ?? '').trim().slice(0, NOTE_USE_MAX);
+  const misuse = (rel.misuse ?? '').trim().slice(0, NOTE_MISUSE_MAX);
+  if (!link && !use && !misuse) return data;
+  edge.note = {
+    link,
+    use,
+    misuse,
+    at: Number(rel.at) || Date.now(),
+    count: Math.max(0, Number(rel.count) || 0),
+  };
+  trimNotes(data);
+  persist(data);
+  return data;
+}
+
+/** 说明条数超限时丢最旧的（按生成时间） */
+function trimNotes(data: KgData): void {
+  const withNote = data.edges.filter((e) => e.note);
+  if (withNote.length <= MAX_NOTES) return;
+  withNote.sort((p, q) => (p.note!.at || 0) - (q.note!.at || 0));
+  for (const e of withNote.slice(0, withNote.length - MAX_NOTES)) delete e.note;
 }
 
 /** 删一个节点（连带它的边）。图谱里偶尔会混进模型编出来的假知识点 */

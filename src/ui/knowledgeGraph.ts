@@ -23,8 +23,13 @@ import {
   clearKg,
   kgStats,
   problemKey,
+  getEdge,
+  setEdgeNote,
   type KgData,
+  type KgEdge,
 } from '../llm/kgStore';
+import { requestEdgeRelation } from '../llm/kgRelation';
+import { pickEdgeHit, type HitSegment } from './kgEdgeHit';
 import { CHAPTERS } from '../llm/chapters';
 import { requestKnowledge } from '../llm/knowledge';
 import { buildFactSheet } from '../llm/factSheet';
@@ -259,6 +264,17 @@ export function mountKnowledgeGraph(
   let nodes: SimNode[] = [];
   let edges: SimEdge[] = [];
   let selected: string | null = null;
+  /** 选中的边（两端节点 key）——与 selected 节点互斥 */
+  let selectedEdge: { a: string; b: string } | null = null;
+  /** 边说明的异步状态 */
+  let noteLoading = false;
+  let noteError = '';
+  /** 异步竞态令牌：快速切边/点空白后，旧请求的结果作废 */
+  let noteToken = 0;
+  /** 鼠标悬停的边（仅用于光标反馈） */
+  let hoverEdge: SimEdge | null = null;
+  /** 按下鼠标时命中的候选边：抬起时没拖动才算点击 */
+  let pendingEdge: SimEdge | null = null;
   let keyword = '';
   let scale = 1;
   let ox = 0;
@@ -291,12 +307,21 @@ export function mountKnowledgeGraph(
     oy = (canvas.clientHeight || 480) / 2;
   }
 
+  /** 这条 sim 边是不是当前选中的那条（按两端 key 比较，顺序无关） */
+  function sameEdge(e: SimEdge, sel: { a: string; b: string } | null): boolean {
+    if (!sel) return false;
+    const ka = nodes[e.a]?.key;
+    const kb = nodes[e.b]?.key;
+    if (!ka || !kb) return false;
+    return (ka === sel.a && kb === sel.b) || (ka === sel.b && kb === sel.a);
+  }
+
   function draw(): void {
     const w = canvas.clientWidth || 600;
     const h = canvas.clientHeight || 480;
     ctx.clearRect(0, 0, w, h);
 
-    /** 选中节点的邻居：高亮直连边 */
+    /** 选中节点的邻居 / 选中边的两端：高亮直连边与相关节点 */
     const neighbors = new Set<string>();
     if (selected) {
       for (const e of edges) {
@@ -304,19 +329,31 @@ export function mountKnowledgeGraph(
         if (nodes[e.b]?.key === selected) neighbors.add(nodes[e.a]?.key);
       }
     }
+    if (selectedEdge) {
+      neighbors.add(selectedEdge.a);
+      neighbors.add(selectedEdge.b);
+    }
 
-    // 边
-    for (const e of edges) {
+    const strokeEdge = (e: SimEdge, isSel: boolean, direct: boolean, touchesSel: boolean): void => {
       const a = nodes[e.a];
       const b = nodes[e.b];
-      if (!a || !b) continue;
-      const direct = selected && (a.key === selected || b.key === selected);
+      if (!a || !b) return;
       ctx.beginPath();
       ctx.moveTo(a.x * scale + ox, a.y * scale + oy);
       ctx.lineTo(b.x * scale + ox, b.y * scale + oy);
-      if (direct) {
+      if (isSel) {
+        ctx.strokeStyle = 'rgba(79, 110, 247, 0.95)';
+        ctx.lineWidth = 2.8;
+      } else if (hoverEdge === e && !selected && !selectedEdge) {
+        ctx.strokeStyle = 'rgba(79, 110, 247, 0.7)';
+        ctx.lineWidth = Math.min(2.8, 1.2 + e.count * 0.35);
+      } else if (direct) {
         ctx.strokeStyle = 'rgba(232, 131, 58, 0.75)';
         ctx.lineWidth = 1.6;
+      } else if (selectedEdge) {
+        // 选了一条边：只保留它两端牵出的边稍亮，其余压暗
+        ctx.strokeStyle = `rgba(120, 130, 150, ${touchesSel ? 0.22 : 0.07})`;
+        ctx.lineWidth = 0.7;
       } else if (selected) {
         ctx.strokeStyle = 'rgba(120, 130, 150, 0.08)';
         ctx.lineWidth = 0.6;
@@ -325,6 +362,26 @@ export function mountKnowledgeGraph(
         ctx.lineWidth = Math.min(2.4, 0.6 + e.count * 0.35);
       }
       ctx.stroke();
+    };
+
+    // 先画普通边，选中的边最后画（压在别的线上，不被遮住）
+    for (const e of edges) {
+      if (sameEdge(e, selectedEdge)) continue;
+      const a = nodes[e.a];
+      const b = nodes[e.b];
+      if (!a || !b) continue;
+      const direct = !!selected && (a.key === selected || b.key === selected);
+      const touchesSel =
+        !!selectedEdge &&
+        (a.key === selectedEdge.a ||
+          a.key === selectedEdge.b ||
+          b.key === selectedEdge.a ||
+          b.key === selectedEdge.b);
+      strokeEdge(e, false, direct, touchesSel);
+    }
+    for (const e of edges) {
+      if (!sameEdge(e, selectedEdge)) continue;
+      strokeEdge(e, true, false, true);
     }
 
     // 节点
@@ -332,7 +389,7 @@ export function mountKnowledgeGraph(
       const sx = n.x * scale + ox;
       const sy = n.y * scale + oy;
       const r = n.r * Math.max(0.6, Math.min(2.2, scale));
-      const dim = !!selected && n.key !== selected && !neighbors.has(n.key);
+      const dim = (!!selected || !!selectedEdge) && n.key !== selected && !neighbors.has(n.key);
       ctx.beginPath();
       ctx.arc(sx, sy, r, 0, Math.PI * 2);
       ctx.fillStyle = colorOf(n.chapter);
@@ -341,6 +398,10 @@ export function mountKnowledgeGraph(
       ctx.globalAlpha = 1;
       if (n.key === selected) {
         ctx.strokeStyle = '#1f2937';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      } else if (selectedEdge && (n.key === selectedEdge.a || n.key === selectedEdge.b)) {
+        ctx.strokeStyle = 'rgba(79, 110, 247, 0.95)';
         ctx.lineWidth = 2;
         ctx.stroke();
       }
@@ -355,7 +416,7 @@ export function mountKnowledgeGraph(
       const important = n.count >= 2 || scale > 1.35;
       const near = n.key === selected || neighbors.has(n.key);
       if (!important && !near) continue;
-      if (selected && !near) continue;
+      if ((selected || selectedEdge) && !near) continue;
       const r = n.r * Math.max(0.6, Math.min(2.2, scale));
       const size = Math.max(10, Math.min(14, 10 + n.r * 0.35));
       ctx.font = `${near ? 600 : 400} ${size}px -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif`;
@@ -416,7 +477,13 @@ export function mountKnowledgeGraph(
       used.has('') ? `<span class="kg-lg"><i style="background:${NO_CHAPTER_COLOR}"></i>未分类</span>` : '',
     ].join('');
     if (selected && !data.nodes.some((n) => n.key === selected)) selected = null;
-    if (selected) renderDetail();
+    if (selectedEdge && !getEdge(data, selectedEdge.a, selectedEdge.b)) {
+      selectedEdge = null;
+      noteLoading = false;
+      noteError = '';
+      noteToken += 1;
+    }
+    if (selectedEdge || selected) renderDetail();
     else detailEl.hidden = true;
   }
 
@@ -437,7 +504,190 @@ export function mountKnowledgeGraph(
     return null;
   }
 
+  /** 边的命中测试：屏幕像素到线段距离 ≤ 8px */
+  function hitEdge(px: number, py: number): SimEdge | null {
+    const segs: Array<HitSegment<SimEdge>> = [];
+    for (const e of edges) {
+      const a = nodes[e.a];
+      const b = nodes[e.b];
+      if (!a || !b) continue;
+      segs.push({
+        edge: e,
+        x1: a.x * scale + ox,
+        y1: a.y * scale + oy,
+        x2: b.x * scale + ox,
+        y2: b.y * scale + oy,
+      });
+    }
+    return pickEdgeHit(segs, px, py, 8);
+  }
+
+  /** 清掉边相关的异步状态（切回节点 / 点空白 / 关面板时调） */
+  function resetEdgeState(): void {
+    selectedEdge = null;
+    noteToken += 1;
+    noteLoading = false;
+    noteError = '';
+  }
+
+  /**
+   * 边详情：事实层（共现次数 + 共同题）立即可见；
+   * 关系层（衔接 / 配合 / 易错）来自模型，点击时生成并缓存。
+   */
+  function renderEdgeDetail(): void {
+    if (!selectedEdge) return;
+    const edge = getEdge(data, selectedEdge.a, selectedEdge.b);
+    const na = data.nodes.find((x) => x.key === selectedEdge?.a);
+    const nb = data.nodes.find((x) => x.key === selectedEdge?.b);
+    if (!edge || !na || !nb) {
+      detailEl.hidden = true;
+      return;
+    }
+    const probs = [...edge.problems].sort((a, b) => b.at - a.at).slice(0, 8);
+    const note = edge.note;
+
+    let rel = '';
+    if (noteLoading) {
+      rel += '<div class="kg-rel-loading">正在生成关系说明…</div>';
+    }
+    if (note) {
+      const stale = note.count < edge.count;
+      rel += `
+        ${note.link ? `<div class="kg-d-line kg-rel-link"><i>衔接</i>${renderMathText(note.link)}</div>` : ''}
+        ${note.use ? `<div class="kg-d-line kg-rel-use"><i>配合</i>${renderMathText(note.use)}</div>` : ''}
+        ${note.misuse ? `<div class="kg-d-line kg-rel-misuse"><i>易错</i>${renderMathText(note.misuse)}</div>` : ''}
+        <div class="kg-rel-foot">
+          <span class="kg-rel-tag">AI 生成</span>
+          ${stale ? '<span class="kg-rel-stale">有新题加入，可刷新</span>' : ''}
+          <button class="kg-rel-btn" data-action="regen-relation"${noteLoading ? ' disabled' : ''}>重新生成</button>
+        </div>`;
+    } else if (!noteLoading) {
+      if (noteError) {
+        rel += `<div class="kg-rel-err">${escapeHtml(noteError)}${
+          hasLlmKey() ? ' <button class="kg-rel-btn" data-action="gen-relation">重试</button>' : ''
+        }</div>`;
+      } else {
+        rel += `<div class="kg-rel-empty">
+          <button class="kg-rel-btn" data-action="gen-relation">生成关系说明</button>
+          <span class="kg-rel-tag">由 AI 依据两个知识点的用法和共同题目整理</span>
+        </div>`;
+      }
+    }
+
+    detailEl.innerHTML = `
+      <div class="kg-d-head kg-d-edge-head">
+        <b>${escapeHtml(na.name)}</b><span class="kg-d-arrow">↔</span><b>${escapeHtml(nb.name)}</b>
+        <span class="kg-d-count">共同出现在 ${edge.count} 道题</span>
+        <button class="nb-icon-btn" data-action="close-edge" title="关闭">×</button>
+      </div>
+      ${rel}
+      <div class="kg-d-probs">${
+        probs.length
+          ? probs
+              .map(
+                (p) =>
+                  `<button class="kg-prob" data-entry="${escapeHtml(p.entryId ?? '')}"${
+                    p.entryId ? '' : ' disabled title="这道题没有存进题本"'
+                  }>${escapeHtml(p.title)}</button>`,
+              )
+              .join('')
+          : '<span class="msg">还没有共同题目</span>'
+      }</div>`;
+    detailEl.hidden = false;
+  }
+
+  /** 从题本里取共现题的题面与步骤标题（最多 2 道，按新到旧） */
+  function sharedProblemContexts(edge: KgEdge): Array<{ title: string; prompt?: string; steps?: string[] }> {
+    const entries = loadEntries();
+    const out: Array<{ title: string; prompt?: string; steps?: string[] }> = [];
+    const sorted = [...edge.problems].sort((a, b) => b.at - a.at);
+    for (const p of sorted) {
+      if (out.length >= 2) break;
+      const e =
+        (p.entryId ? entries.find((x) => x.id === p.entryId) : undefined) ??
+        entries.find((x) => problemKey(x.prompt) === p.key);
+      let prompt = '';
+      let steps: string[] = [];
+      if (e) {
+        prompt = e.prompt ?? '';
+        try {
+          const p2 = parseScene(e.sceneJson);
+          let scene: Scene | Scene3D | null = p2.ok ? p2.scene : null;
+          if (!scene) {
+            const p3 = parseScene3D(e.sceneJson);
+            if (p3.ok) scene = p3.scene;
+          }
+          if (scene) steps = (scene.steps ?? []).map((s) => s.title).filter(Boolean);
+        } catch {
+          // 存档解析不了就不带步骤，不影响生成
+        }
+      }
+      out.push({ title: p.title, prompt, steps });
+    }
+    return out;
+  }
+
+  async function generateEdgeNote(force: boolean): Promise<void> {
+    if (!selectedEdge) return;
+    const { a, b } = selectedEdge;
+    if (!hasLlmKey()) {
+      noteError = '需要先在右侧填好 DeepSeek API Key，才能生成关系说明。';
+      renderDetail();
+      return;
+    }
+    const edge0 = getEdge(data, a, b);
+    if (!edge0) return;
+    if (!force && edge0.note && edge0.note.count >= edge0.count) return;
+
+    noteToken += 1;
+    const token = noteToken;
+    noteLoading = true;
+    noteError = '';
+    renderDetail();
+    try {
+      const na = data.nodes.find((n) => n.key === a);
+      const nb = data.nodes.find((n) => n.key === b);
+      if (!na || !nb) throw new Error('知识点已不在图谱里');
+      const rel = await requestEdgeRelation({
+        a: { name: na.name, formula: na.formula, use: na.use, pitfall: na.pitfall },
+        b: { name: nb.name, formula: nb.formula, use: nb.use, pitfall: nb.pitfall },
+        count: edge0.count,
+        problems: sharedProblemContexts(edge0),
+      });
+      // 结果先落盘：哪怕用户已经点走了，也别白花这次调用
+      data = setEdgeNote(a, b, { ...rel, count: edge0.count });
+      if (token !== noteToken) return;
+      noteLoading = false;
+      renderDetail();
+    } catch (err) {
+      if (token !== noteToken) return;
+      noteLoading = false;
+      noteError = (err as Error)?.message || '生成失败，请重试';
+      renderDetail();
+    }
+  }
+
+  /** 选中一条边，并决定要不要顺手生成说明 */
+  function selectEdge(e: SimEdge): void {
+    const a = nodes[e.a]?.key;
+    const b = nodes[e.b]?.key;
+    if (!a || !b) return;
+    selected = null;
+    selectedEdge = { a, b };
+    noteToken += 1;
+    noteLoading = false;
+    noteError = '';
+    renderDetail();
+    const edge = getEdge(data, a, b);
+    // 没说明且有 Key → 自动生成；有旧说明但已过时 → 只提示不自动重算（花钱的事不替用户决定）
+    if (edge && !edge.note && hasLlmKey()) void generateEdgeNote(false);
+  }
+
   function renderDetail(): void {
+    if (selectedEdge) {
+      renderEdgeDetail();
+      return;
+    }
     const n = data.nodes.find((x) => x.key === selected);
     if (!n) {
       detailEl.hidden = true;
@@ -474,14 +724,34 @@ export function mountKnowledgeGraph(
   canvas.addEventListener('mousedown', (ev) => {
     const { x, y } = nodePos(ev);
     const hit = hitTest(x, y);
+    const edgeHit = hit ? null : hitEdge(x, y);
     moved = false;
+    pendingEdge = null;
     if (hit) {
       dragNode = hit;
       hit.pinned = true;
     } else {
+      // 按在边上：先记成候选点击，同时允许拖动平移；抬起时没动才算点了边
+      pendingEdge = edgeHit;
       dragCanvas = { x, y, ox, oy };
-      userMoved = true;
+      if (!edgeHit) userMoved = true;
     }
+  });
+
+  /** 悬停到边/节点上给指针反馈（悬停边可见时整条边会亮一点） */
+  canvas.addEventListener('mousemove', (ev) => {
+    if (dragNode || dragCanvas) return;
+    const { x, y } = nodePos(ev);
+    const overNode = !!hitTest(x, y);
+    const overEdge = overNode ? null : hitEdge(x, y);
+    if (overEdge !== hoverEdge) hoverEdge = overEdge;
+    const want = overNode || overEdge ? 'pointer' : '';
+    if (canvas.style.cursor !== want) canvas.style.cursor = want;
+  });
+
+  canvas.addEventListener('mouseleave', () => {
+    hoverEdge = null;
+    canvas.style.cursor = '';
   });
 
   window.addEventListener('mousemove', (ev) => {
@@ -494,6 +764,7 @@ export function mountKnowledgeGraph(
       dragNode.y = (y - oy) / scale;
     } else if (dragCanvas) {
       moved = true;
+      userMoved = true;
       ox = dragCanvas.ox + (x - dragCanvas.x);
       oy = dragCanvas.oy + (y - dragCanvas.y);
     }
@@ -505,9 +776,11 @@ export function mountKnowledgeGraph(
       dragNode.pinned = false;
       const target = dragNode;
       dragNode = null;
+      pendingEdge = null;
       // 拖完不当作点击；没拖动才算选中
       if (!wasDrag) {
         selected = selected === target.key ? null : target.key;
+        resetEdgeState();
         if (selected) renderDetail();
         else detailEl.hidden = true;
       }
@@ -516,12 +789,19 @@ export function mountKnowledgeGraph(
     if (dragCanvas) {
       const wasDrag = moved;
       dragCanvas = null;
+      const pe = pendingEdge;
+      pendingEdge = null;
       if (!wasDrag) {
-        // 点空白处取消选中
-        const { x, y } = nodePos(ev);
-        if (!hitTest(x, y)) {
-          selected = null;
-          detailEl.hidden = true;
+        if (pe) {
+          selectEdge(pe);
+        } else {
+          // 点空白处取消选中
+          const { x, y } = nodePos(ev);
+          if (!hitTest(x, y) && !hitEdge(x, y)) {
+            selected = null;
+            resetEdgeState();
+            detailEl.hidden = true;
+          }
         }
       }
     }
@@ -547,12 +827,14 @@ export function mountKnowledgeGraph(
     keyword = searchEl.value.trim();
     if (!keyword) {
       selected = null;
+      resetEdgeState();
       detailEl.hidden = true;
       return;
     }
     const hit = nodes.find((n) => n.name.includes(keyword) || n.key.includes(keyword));
     if (hit) {
       selected = hit.key;
+      resetEdgeState();
       // 把命中的节点挪到视野中心
       ox = (canvas.clientWidth || 600) / 2 - hit.x * scale;
       oy = (canvas.clientHeight || 480) / 2 - hit.y * scale;
@@ -688,6 +970,15 @@ export function mountKnowledgeGraph(
       scanStop = true;
       return;
     }
+    if (action === 'close-edge') {
+      resetEdgeState();
+      detailEl.hidden = true;
+      return;
+    }
+    if (action === 'gen-relation' || action === 'regen-relation') {
+      void generateEdgeNote(true);
+      return;
+    }
     if (action === 'remove-node') {
       if (!selected) return;
       const n = data.nodes.find((x) => x.key === selected);
@@ -695,6 +986,7 @@ export function mountKnowledgeGraph(
       if (confirm(`从图谱里删掉「${n.name}」？它的关联边也会一起删除。`)) {
         data = removeKgNode(selected);
         selected = null;
+        resetEdgeState();
         detailEl.hidden = true;
         rebuild();
       }
@@ -705,6 +997,7 @@ export function mountKnowledgeGraph(
       if (confirm(`清空整个知识图谱（${data.nodes.length} 个知识点）？题本不受影响。`)) {
         data = clearKg();
         selected = null;
+        resetEdgeState();
         posCache.clear();
         detailEl.hidden = true;
         rebuild();

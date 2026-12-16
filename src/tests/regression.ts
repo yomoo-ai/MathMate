@@ -37,7 +37,9 @@ import { generateVariants } from '../protocol/variant';
 import { buildFactSheet } from '../llm/factSheet';
 import { parseNumericAnswer, gradeFast, parseReadoutNumber } from '../llm/grader';
 import { loadWrong, recordAttempt, setMastered, importWrongBackup } from '../ui/wrongbook';
-import { kgKey, recordKnowledge } from '../llm/kgStore';
+import { kgKey, recordKnowledge, loadKg, getEdge, setEdgeNote } from '../llm/kgStore';
+import { normalizeRelation, buildRelationUserPrompt } from '../llm/kgRelation';
+import { distToSegment, pickEdgeHit } from '../ui/kgEdgeHit';
 import { normalizeTranscript, normalizeWorkReview } from '../llm/handwriting';
 import { evalVec3 } from '../protocol/expr';
 import type { Point3Object, Scene3D, Scene3DObject, Vec3 } from '../protocol/scene3d';
@@ -617,10 +619,132 @@ function runKgCases(): RowResult[] {
       gn2?.count === 2 && b.data.edges.length === 2,
       `勾股 count=${gn2?.count}，边 ${b.data.edges.length} 条`,
     );
+
+    // ---- 边的「关系说明」缓存 ----
+    const noted = setEdgeNote('勾股定理', '中点', {
+      link: '先用中点得中位线，再用勾股定理算长度',
+      use: '在 A 题里由中点得 BE=2，再代入勾股定理求 AB',
+      misuse: '别把中点当垂足',
+      count: 1,
+      at: 1000,
+    });
+    const e1 = getEdge(noted, '勾股定理', '中点');
+    add(
+      '图谱：边说明写入与读取（两端顺序无关）',
+      '点开连线生成的说明要缓存回边上，下次点开不再花钱；传 AB 或 BA 都该命中同一条',
+      e1?.note?.link === '先用中点得中位线，再用勾股定理算长度' &&
+        getEdge(noted, '中点', '勾股定理') === e1,
+      `note.link=${e1?.note?.link ?? '（无）'}`,
+    );
+
+    const reloaded = loadKg();
+    add(
+      '图谱：边说明持久化',
+      '刷新页面后说明要还在',
+      getEdge(reloaded, '勾股定理', '中点')?.note?.misuse === '别把中点当垂足' &&
+        getEdge(reloaded, '中点', '勾股定理')?.note?.count === 1,
+      `读回 note=${JSON.stringify(getEdge(reloaded, '勾股定理', '中点')?.note ?? null)}`,
+    );
+
+    // 新题加入让边变强 → note.count 落后于 edge.count（UI 据此提示「可刷新」）
+    const c2 = recordKnowledge({
+      points: [{ name: '勾股定理' }, { name: '中点' }],
+      prompt: '题面 C',
+      title: 'C',
+    });
+    const eC = getEdge(c2.data, '勾股定理', '中点');
+    add(
+      '图谱：边变强后旧说明可识别为过时',
+      '共现次数变大时，旧说明的 count 要落后于边的 count，UI 才能提示有新题加入',
+      !!eC && eC.count === 2 && eC.note?.count === 1,
+      `edge.count=${eC?.count}，note.count=${eC?.note?.count}`,
+    );
+
+    // 坏掉的 note：只丢说明，不丢边
+    {
+      const raw = JSON.parse(localStorage.getItem(KKEY) ?? '{}') as {
+        edges: Array<{ note?: unknown }>;
+      };
+      raw.edges[0].note = { link: 123, use: null, misuse: '' };
+      localStorage.setItem(KKEY, JSON.stringify(raw));
+      const fixed = loadKg();
+      add(
+        '图谱：坏掉的边说明只丢说明不丢边',
+        'localStorage 被手改或旧格式时，note 结构不对应该忽略 note，而不是整份图谱作废',
+        fixed.edges.length === raw.edges.length && !fixed.edges[0]?.note,
+        `边 ${fixed.edges.length} 条，note=${String(fixed.edges[0]?.note)}`,
+      );
+    }
   } finally {
     if (savedK === null) localStorage.removeItem(KKEY);
     else localStorage.setItem(KKEY, savedK);
   }
+
+  // ---- 关系说明的清洗与提示词 ----
+  const rel1 = normalizeRelation({ relation: '先用勾股求边，再用中点作中位线', apply: '', pitfall: '把中点当垂足' });
+  add(
+    '图谱关系：字段别名与空字段容忍',
+    '不同模型对「衔接/用法/误用」的英文键不稳定，别名要能兜住；空字段保持空串',
+    rel1.link.startsWith('先用勾股') && rel1.use === '' && rel1.misuse === '把中点当垂足',
+    `link=${rel1.link}，use="${rel1.use}"，misuse=${rel1.misuse}`,
+  );
+
+  const relLong = normalizeRelation({ link: 'A'.repeat(200), use: 'B'.repeat(200), misuse: 'C'.repeat(200) });
+  const relBad = normalizeRelation('不是 JSON');
+  const relNull = normalizeRelation(null);
+  add(
+    '图谱关系：超长截断与畸形输入兜底',
+    '模型爱写超长说明，要截到 60/90/60 字；非 JSON/null 返回空对象而不是崩溃',
+    relLong.link.length === 60 && relLong.link.endsWith('…') && relLong.use.length === 90 &&
+      relLong.misuse.length === 60 &&
+      relBad.link === '' && relBad.use === '' && relBad.misuse === '' &&
+      relNull.link === '' && relNull.use === '',
+    `长度=${relLong.link.length}/${relLong.use.length}/${relLong.misuse.length}，坏输入→空=${relBad.link === '' && relNull.link === ''}`,
+  );
+
+  const up = buildRelationUserPrompt({
+    a: { name: '勾股定理', formula: '$a^2+b^2=c^2$' },
+    b: { name: '相似三角形' },
+    count: 2,
+    problems: [
+      { title: '题A', prompt: '长'.repeat(500), steps: ['一', '二', '三', '四', '五', '六', '七', '八'] },
+      { title: '题B' },
+      { title: '题C' },
+    ],
+  });
+  add(
+    '图谱关系：提示词只带 2 道共现题，题面截 220 字、步骤截 6 条',
+    '不截断会费 token 又冲淡重点；带第三题没有意义',
+    up.includes('【知识点 A】勾股定理') &&
+      up.includes('长'.repeat(220)) &&
+      !up.includes('长'.repeat(221)) &&
+      up.includes('6. 六') &&
+      !up.includes('7. 七') &&
+      !up.includes('题C'),
+    `长度=${up.length}，含题C=${up.includes('题C')}，含第7步=${up.includes('7. 七')}`,
+  );
+
+  // ---- 边命中测试（纯函数） ----
+  add(
+    '图谱：点到线段距离（投影在线段内/外/零长）',
+    '点边的命中判定依赖距离；投影在线段外必须取端点距离，否则会误判远处点击',
+    Math.abs(distToSegment(5, 3, 0, 0, 10, 0) - 3) < 1e-9 &&
+      Math.abs(distToSegment(-4, 3, 0, 0, 10, 0) - 5) < 1e-9 &&
+      Math.abs(distToSegment(5, 5, 0, 0, 0, 0) - Math.hypot(5, 5)) < 1e-9,
+    `垂距=${distToSegment(5, 3, 0, 0, 10, 0)}，端点外=${distToSegment(-4, 3, 0, 0, 10, 0)}`,
+  );
+
+  const segWeak = { edge: { id: 'weak', count: 1 }, x1: 0, y1: 0, x2: 100, y2: 0 };
+  const segStrong = { edge: { id: 'strong', count: 5 }, x1: 0, y1: 0, x2: 100, y2: 0 };
+  const segFar = { edge: { id: 'far', count: 9 }, x1: 0, y1: 40, x2: 100, y2: 40 };
+  const hitOverlap = pickEdgeHit([segWeak, segStrong, segFar], 50, 3, 8);
+  const hitNone = pickEdgeHit([segWeak, segStrong], 50, 30, 8);
+  add(
+    '图谱：重叠边取共现次数更高的，阈值外不命中',
+    '两条边叠在一起时用户想要更强的那条；离所有边超过 8px 不能误选',
+    hitOverlap?.id === 'strong' && hitNone === null,
+    `重叠命中=${hitOverlap?.id ?? 'null'}，阈值外=${String(hitNone)}`,
+  );
 
   return rows;
 }
