@@ -281,6 +281,8 @@ export function mountKnowledgeGraph(
   let oy = 0;
   let raf = 0;
   let running = false;
+  /** 需要重绘（悬停、拖动、缩放等状态变化时置 true） */
+  let dirty = true;
   /** 拖动状态 */
   let dragNode: SimNode | null = null;
   let dragCanvas: { x: number; y: number; ox: number; oy: number } | null = null;
@@ -437,13 +439,16 @@ export function mountKnowledgeGraph(
     }
   }
 
+  /**
+   * 渲染循环：只负责在状态变化时重绘，不再逐帧跑物理。
+   * （历史问题：力导向每帧都在算，节点永远在轻微漂移，所以改成同步算完就定住）
+   */
   function loop(): void {
     if (!running) return;
-    // 迭代两次让布局收敛快一点；节点少的时候不心疼
-    tick(nodes, edges);
-    tick(nodes, edges);
-    draw();
-    for (const n of nodes) posCache.set(n.key, { x: n.x, y: n.y });
+    if (dirty) {
+      draw();
+      dirty = false;
+    }
     raf = requestAnimationFrame(loop);
   }
 
@@ -459,11 +464,83 @@ export function mountKnowledgeGraph(
     raf = 0;
   }
 
+  /**
+   * 给新节点找空位：从已有节点云的质心向外一圈圈找，取离所有已有节点足够远的位置。
+   * 完全确定性（无随机数），同一批节点重算结果一致。
+   */
+  function findFreeSpot(placed: SimNode[], r: number): { x: number; y: number } {
+    let cx = 0;
+    let cy = 0;
+    for (const n of placed) {
+      cx += n.x;
+      cy += n.y;
+    }
+    cx /= placed.length || 1;
+    cy /= placed.length || 1;
+    const gap = 44 + r;
+    let best = { x: cx, y: cy };
+    let bestD = -Infinity;
+    for (let ring = 1; ring <= 14; ring++) {
+      const rad = ring * 55;
+      const steps = Math.max(8, Math.round((2 * Math.PI * rad) / 60));
+      for (let i = 0; i < steps; i++) {
+        // 每环角度错开一点，避免多圈排成同一条射线
+        const ang = (i / steps) * Math.PI * 2 + ring * 0.37;
+        const x = cx + Math.cos(ang) * rad;
+        const y = cy + Math.sin(ang) * rad;
+        let minD = Infinity;
+        for (const n of placed) minD = Math.min(minD, Math.hypot(x - n.x, y - n.y) - n.r);
+        if (minD >= gap) return { x, y };
+        if (minD > bestD) {
+          bestD = minD;
+          best = { x, y };
+        }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * 布局策略（直接对应「节点不要动来动去、老节点不动」）：
+   *   - 第一次进图谱（一个缓存位置都没有）→ 跑一次力导向，收敛后冻结；
+   *   - 已有老节点 → 老节点位置原样保留，只给新节点找空位，不重排；
+   *   - 全部都有缓存位置 → 物理根本不启动，直接静止显示。
+   */
+  function layout(): void {
+    if (nodes.length === 0) return;
+    const fresh = nodes.filter((n) => !posCache.has(n.key));
+    if (fresh.length === 0) return;
+    if (fresh.length === nodes.length) {
+      // 全是新节点（第一次进图谱）：在内存里把力导向一次算够，不走逐帧动画。
+      // 迭代次数按节点数收着给：tick 是 O(n²)，几百个节点不能算太多轮。
+      const ticks = nodes.length <= 120 ? 180 : nodes.length <= 300 ? 120 : 70;
+      for (let i = 0; i < ticks; i++) tick(nodes, edges);
+      for (const n of nodes) {
+        n.vx = 0;
+        n.vy = 0;
+        posCache.set(n.key, { x: n.x, y: n.y });
+      }
+      return;
+    }
+    // 已有老节点：老位置一个不动，只给新节点找空位
+    const placed = nodes.filter((n) => posCache.has(n.key));
+    for (const n of fresh) {
+      const p = findFreeSpot(placed, n.r);
+      n.x = p.x;
+      n.y = p.y;
+      n.vx = 0;
+      n.vy = 0;
+      posCache.set(n.key, { x: p.x, y: p.y });
+      placed.push(n);
+    }
+  }
+
   function rebuild(): void {
     data = loadKg();
     const sim = buildSim(data);
     nodes = sim.nodes;
     edges = sim.edges;
+    layout();
     const st = kgStats(data);
     countEl.textContent = st.nodes
       ? `${st.nodes} 个知识点 · ${st.edges} 条关联`
@@ -485,6 +562,7 @@ export function mountKnowledgeGraph(
     }
     if (selectedEdge || selected) renderDetail();
     else detailEl.hidden = true;
+    dirty = true;
   }
 
   function nodePos(ev: MouseEvent): { x: number; y: number } {
@@ -678,6 +756,7 @@ export function mountKnowledgeGraph(
     noteLoading = false;
     noteError = '';
     renderDetail();
+    dirty = true;
     const edge = getEdge(data, a, b);
     // 没说明且有 Key → 自动生成；有旧说明但已过时 → 只提示不自动重算（花钱的事不替用户决定）
     if (edge && !edge.note && hasLlmKey()) void generateEdgeNote(false);
@@ -744,12 +823,16 @@ export function mountKnowledgeGraph(
     const { x, y } = nodePos(ev);
     const overNode = !!hitTest(x, y);
     const overEdge = overNode ? null : hitEdge(x, y);
-    if (overEdge !== hoverEdge) hoverEdge = overEdge;
+    if (overEdge !== hoverEdge) {
+      hoverEdge = overEdge;
+      dirty = true;
+    }
     const want = overNode || overEdge ? 'pointer' : '';
     if (canvas.style.cursor !== want) canvas.style.cursor = want;
   });
 
   canvas.addEventListener('mouseleave', () => {
+    if (hoverEdge) dirty = true;
     hoverEdge = null;
     canvas.style.cursor = '';
   });
@@ -762,11 +845,13 @@ export function mountKnowledgeGraph(
       moved = true;
       dragNode.x = (x - ox) / scale;
       dragNode.y = (y - oy) / scale;
+      dirty = true;
     } else if (dragCanvas) {
       moved = true;
       userMoved = true;
       ox = dragCanvas.ox + (x - dragCanvas.x);
       oy = dragCanvas.oy + (y - dragCanvas.y);
+      dirty = true;
     }
   });
 
@@ -774,9 +859,12 @@ export function mountKnowledgeGraph(
     if (dragNode) {
       const wasDrag = moved;
       dragNode.pinned = false;
+      // 位置记进缓存：关掉面板再打开仍停在这里
+      posCache.set(dragNode.key, { x: dragNode.x, y: dragNode.y });
       const target = dragNode;
       dragNode = null;
       pendingEdge = null;
+      dirty = true;
       // 拖完不当作点击；没拖动才算选中
       if (!wasDrag) {
         selected = selected === target.key ? null : target.key;
@@ -791,6 +879,7 @@ export function mountKnowledgeGraph(
       dragCanvas = null;
       const pe = pendingEdge;
       pendingEdge = null;
+      if (wasDrag) dirty = true;
       if (!wasDrag) {
         if (pe) {
           selectEdge(pe);
@@ -801,6 +890,7 @@ export function mountKnowledgeGraph(
             selected = null;
             resetEdgeState();
             detailEl.hidden = true;
+            dirty = true;
           }
         }
       }
@@ -819,6 +909,7 @@ export function mountKnowledgeGraph(
       ox = x - ((x - ox) / scale) * next;
       oy = y - ((y - oy) / scale) * next;
       scale = next;
+      dirty = true;
     },
     { passive: false },
   );
@@ -829,6 +920,7 @@ export function mountKnowledgeGraph(
       selected = null;
       resetEdgeState();
       detailEl.hidden = true;
+      dirty = true;
       return;
     }
     const hit = nodes.find((n) => n.name.includes(keyword) || n.key.includes(keyword));
@@ -839,6 +931,7 @@ export function mountKnowledgeGraph(
       ox = (canvas.clientWidth || 600) / 2 - hit.x * scale;
       oy = (canvas.clientHeight || 480) / 2 - hit.y * scale;
       renderDetail();
+      dirty = true;
     }
   });
 
@@ -1007,12 +1100,14 @@ export function mountKnowledgeGraph(
     if (action === 'reset-view') {
       userMoved = false;
       centerView();
+      dirty = true;
       return;
     }
   });
 
   const ro = new ResizeObserver(() => {
     resize();
+    dirty = true;
     if (!running) draw();
   });
   ro.observe(canvas);
@@ -1025,6 +1120,7 @@ export function mountKnowledgeGraph(
       // 否则节点云会整体偏离画布中心（第一次实现就踩了这个坑）
       if (!userMoved) centerView();
       rebuild();
+      dirty = true;
       start();
     },
     close() {
