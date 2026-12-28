@@ -42,6 +42,9 @@
             <span class="ni">✕</span><span class="nl">错题</span>
             <span class="nb-badge nav-badge" id="wb-badge" hidden>0</span>
           </button>
+          <button class="nav-item" id="nav-book" title="教材：按题目或知识点定位到教材页码，整页查看">
+            <span class="ni">▧</span><span class="nl">教材</span>
+          </button>
           <button class="nav-item" id="kg-btn" title="看知识点之间的关联，越常用的知识点越大">
             <span class="ni">◉</span><span class="nl">图谱</span>
           </button>
@@ -328,6 +331,56 @@
 
         </aside>
       </main>
+      </div>
+    </div>
+    <!-- 教材：贴题搜教材 / 知识点自动定位 / 整页图查看（资源在站点 /textbook/ 下，不进打包） -->
+    <div id="book-panel" hidden>
+      <div class="bk-sheet">
+        <div class="nb-head">
+          <span class="nb-head-title">教材</span>
+          <span class="nb-count" id="bk-count"></span>
+          <button class="nb-icon-btn" id="bk-close" type="button" title="关闭（Esc）">×</button>
+        </div>
+        <div class="kg-tools bk-tools">
+          <input
+            id="bk-search"
+            type="text"
+            placeholder="粘贴一道题或输入关键词，找教材对应页…"
+            autocomplete="off"
+          />
+          <button class="btn" id="bk-search-btn" type="button">搜索</button>
+          <button class="btn" id="bk-toc-btn" type="button" title="回到目录">目录</button>
+        </div>
+        <div class="bk-body">
+          <aside class="bk-side">
+            <div class="bk-side-title" id="bk-side-title">目录</div>
+            <div class="bk-results" id="bk-results" hidden></div>
+            <div class="bk-toc" id="bk-toc"></div>
+          </aside>
+          <section class="bk-viewer">
+            <div class="bk-stage" id="bk-stage">
+              <img id="bk-img" alt="" draggable="false" />
+              <div class="bk-stage-msg" id="bk-stage-msg" hidden></div>
+            </div>
+            <div class="bk-bar">
+              <button class="bk-btn" id="bk-prev" type="button" title="上一页（←）">‹</button>
+              <span class="bk-pos">
+                <input id="bk-page-input" type="number" min="1" inputmode="numeric" title="输入书上印的页码" />
+                <span id="bk-pages-total"></span>
+              </span>
+              <button class="bk-btn" id="bk-next" type="button" title="下一页（→）">›</button>
+              <span class="bk-sp"></span>
+              <button class="bk-btn" id="bk-zoom-out" type="button" title="缩小（-）">−</button>
+              <span class="bk-zoom" id="bk-zoom-val">100%</span>
+              <button class="bk-btn" id="bk-zoom-in" type="button" title="放大（+）">＋</button>
+              <button class="bk-btn bk-fit" id="bk-zoom-fit" type="button" title="适应窗口宽度">适宽</button>
+            </div>
+          </section>
+        </div>
+        <div class="nb-foot">
+          <span class="nb-hint" id="bk-hint"></span>
+          <span class="bk-loc" id="bk-loc"></span>
+        </div>
       </div>
     </div>
     <!-- 知识点图谱：居中大弹层。看关系是"专门看一眼"的事，不适合挤在侧栏 -->

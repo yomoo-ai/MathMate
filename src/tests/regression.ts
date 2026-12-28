@@ -40,6 +40,9 @@ import { loadWrong, recordAttempt, setMastered, importWrongBackup } from '../ui/
 import { kgKey, recordKnowledge, loadKg, getEdge, setEdgeNote } from '../llm/kgStore';
 import { normalizeRelation, buildRelationUserPrompt } from '../llm/kgRelation';
 import { distToSegment, pickEdgeHit } from '../ui/kgEdgeHit';
+import { validateManifest, sectionAt, printedPageOf, pdfPageOf } from '../textbook/bookStore';
+import { buildKpIndex, lookupKp, resolveKpHit, lookupPoints } from '../textbook/kpMap';
+import { buildIndex, searchBook, rerankBySection } from '../textbook/search';
 import { normalizeTranscript, normalizeWorkReview } from '../llm/handwriting';
 import { evalVec3 } from '../protocol/expr';
 import type { Point3Object, Scene3D, Scene3DObject, Vec3 } from '../protocol/scene3d';
@@ -749,6 +752,141 @@ function runKgCases(): RowResult[] {
   return rows;
 }
 
+/**
+ * 教材：贴题检索 / 知识点 → 页码映射 / 目录与页码换算。
+ *
+ * 这一层是纯函数，但错了的后果很隐蔽：检索把无关页排前面、知识点指到错页，
+ * 学生只会觉得"教材定位不准"，不会报错。所以用固定小样本把排序和边界钉死。
+ */
+function runTextbookCases(): RowResult[] {
+  const rows: RowResult[] = [];
+  const add = (name: string, why: string, ok: boolean, detail: string, gate = '教材') =>
+    rows.push({ name, why, gate, ok, detail });
+
+  // ---- 文字检索：二元字倒排 + 覆盖率排序 ----
+  const docs = [
+    { pdfPage: 50, text: '2.2 基本不等式\n如果a>0，b>0，那么√ab≤(a+b)/2，当且仅当a=b时取等号。' },
+    { pdfPage: 51, text: '基本不等式在实际问题中的应用：用篱笆围一个矩形菜园，问长宽各为多少时面积最大。' },
+    { pdfPage: 200, text: '三角函数的诱导公式\nsin(π+α)=-sinα，cos(π+α)=-cosα。' },
+  ];
+  const idx = buildIndex(docs);
+  const r1 = searchBook(idx, '已知a>0，b>0，求a+b的最小值（基本不等式）');
+  const r2 = searchBook(idx, '用篱笆围一个矩形菜园，面积最大时长宽各为多少');
+  const r3 = searchBook(idx, '诱导公式');
+  const r4 = searchBook(idx, '   ');
+  add(
+    '教材检索：整题与关键词都能排到对应页，空串不返回结果',
+    '学生粘的是整道题不是关键词；覆盖率排序若不生效，会先命中只沾到「基本不等式」字样的另一页',
+    r1[0]?.pdfPage === 50 &&
+      r1[0]?.snippet.includes('基本不等式') &&
+      r2[0]?.pdfPage === 51 &&
+      r3.length === 1 &&
+      r3[0]?.pdfPage === 200 &&
+      r4.length === 0,
+    `整题→p.${r1[0]?.pdfPage ?? '-'}，篱笆题→p.${r2[0]?.pdfPage ?? '-'}，诱导公式→${r3.map((h) => h.pdfPage).join('/') || '空'}，空串→${r4.length} 条`,
+  );
+
+  const idx2 = buildIndex([{ pdfPage: 1, text: '集合的概念：一般地，我们把研究对象统称为元素。' }]);
+  const r5 = searchBook(idx2, '今天天气不错');
+  add(
+    '教材检索：完全无关的题面不硬凑结果',
+    '无关题面也要凑出 8 页"最相关"，用户会以为定位错了',
+    r5.length === 0,
+    `无关题面命中 ${r5.length} 页`,
+  );
+
+  // ---- 节标题加权：点名的节要排在最前，不能输给"引用得多"的应用节 ----
+  const spans = [
+    { id: '1.1', title: '集合的概念', from: 8, to: 12 },
+    { id: '5.3', title: '诱导公式', from: 194, to: 201 },
+    { id: '5.7', title: '三角函数的应用', from: 248, to: 265 },
+  ];
+  const idx3 = buildIndex([
+    { pdfPage: 194, text: '5.3 诱导公式\n诱导公式一：sin(α+2kπ)=sinα，cos(α+2kπ)=cosα。' },
+    {
+      pdfPage: 258,
+      text: '5.7 三角函数的应用\n本题要用诱导公式；诱导公式可以把任意角化到锐角。诱导公式的选取：诱导公式一、二。',
+    },
+  ]);
+  const r6 = searchBook(idx3, '诱导公式', 8);
+  const r7 = rerankBySection(r6, '诱导公式', spans);
+  const keepOrder = rerankBySection(r6, '摩天轮座舱离地面多高', spans).map((h) => h.pdfPage).join(',');
+  const noInside = rerankBySection(r6, '集合的概念', spans).map((h) => h.pdfPage).join(',');
+  add(
+    '教材检索：搜节名时该节排最前，没点节名或该节无命中时不动原排序',
+    '「诱导公式」在 5.7 应用题里被反复引用，词频盖过 5.3 的定义页；不按节标题加权，学生会先被带到应用页',
+    r7[0]?.pdfPage === 194 &&
+      r7.length === 2 &&
+      keepOrder === r6.map((h) => h.pdfPage).join(',') &&
+      noInside === r6.map((h) => h.pdfPage).join(','),
+    `原排序 ${r6.map((h) => h.pdfPage).join('→')}，节名加权后 ${r7.map((h) => h.pdfPage).join('→')}，点别的节名不变${noInside === r6.map((h) => h.pdfPage).join(',') ? '✓' : '✗'}`,
+  );
+
+  // ---- 知识点 → 页码 ----
+  const map = {
+    book: 'test',
+    items: [
+      { kp: '基本不等式', aliases: ['均值不等式'], section: '2.2', page: 44 },
+      { kp: '函数的概念', aliases: ['函数的定义'], section: '3.1', page: 60 },
+      { kp: '诱导公式', aliases: [], section: '5.3', page: 188 },
+    ],
+  };
+  const kpIdx = buildKpIndex(map);
+  const exact = lookupKp(kpIdx, '均值不等式')?.page === 44;
+  const paren = lookupKp(kpIdx, '基本不等式（均值不等式）')?.page === 44;
+  const contains = lookupKp(kpIdx, '利用基本不等式求最值')?.page === 44;
+  const shortNo = lookupKp(kpIdx, '函数') === null;
+  const missNo = lookupKp(kpIdx, '圆锥曲线') === null;
+  add(
+    '教材映射：别名 / 括号 / 长名包含都能命中，短词与未收录词不瞎命中',
+    '「函数」这种两字词若走包含匹配会命中一切带"函数"的条目；括号内容不去掉则「基本不等式（均值不等式）」对不上',
+    exact && paren && contains && shortNo && missNo,
+    `别名${exact ? '✓' : '✗'} 括号${paren ? '✓' : '✗'} 包含${contains ? '✓' : '✗'} 短词不命中${shortNo ? '✓' : '✗'} 未收录${missNo ? '✓' : '✗'}`,
+  );
+
+  // ---- 目录校验 / 页码换算 / 节定位 ----
+  const raw = {
+    id: 'test',
+    pages: 300,
+    pageOffset: 6,
+    chapters: [
+      { no: 1, title: '第一章', page: 1, sections: [{ id: '1.1', title: '集合', page: 2 }, { id: '1.2', title: '关系', page: 7 }] },
+      { no: 2, title: '第二章', page: 36, sections: [{ id: '2.2', title: '基本不等式', page: 44 }] },
+    ],
+  };
+  const checked = validateManifest(raw);
+  const m = checked.manifest;
+  const conv = !!m && printedPageOf(m, 8) === 2 && pdfPageOf(m, 7) === 13;
+  const secOk =
+    !!m &&
+    sectionAt(m, 8)?.section.id === '1.1' &&
+    sectionAt(m, 13)?.section.id === '1.2' &&
+    sectionAt(m, 50)?.section.id === '2.2' &&
+    sectionAt(m, 3) === null;
+  const bad = validateManifest({ pages: 0, pageOffset: 6, chapters: [] });
+  add(
+    '教材目录：书页与 PDF 页换算、当前节定位、坏目录报错',
+    'PDF 页比书页固定大 6 页；换算错一页，所有定位和翻页都会错位；坏 manifest 必须给出错误而不是半截数据',
+    conv && secOk && bad.manifest === null && !!bad.error,
+    `换算${conv ? '✓' : '✗'} 节定位${secOk ? '✓' : '✗'} 坏目录拦截${bad.manifest === null ? '✓' : '✗'}`,
+  );
+
+  // ---- kp-map 条目解析成可跳转定位 ----
+  const hit = m ? resolveKpHit(m, { kp: '基本不等式', section: '2.2', page: 44 }) : null;
+  const hitOk =
+    hit !== null && hit.pdfPage === 50 && hit.sectionId === '2.2' && hit.sectionTitle === '基本不等式' && hit.page === 44;
+  const outOfRange = m ? resolveKpHit(m, { kp: '越界', page: 999 }) === null : false;
+  const dedupe = !!m && lookupPoints(m, kpIdx, ['均值不等式', '基本不等式', '诱导公式']).length === 2;
+  add(
+    '教材定位：知识点条目解析成页 + 越界拦截 + 同页去重',
+    '映射表手改写出界页码不能把查看器带到不存在的页；同一页被两个知识点命中只出一个按钮',
+    hitOk && outOfRange && dedupe,
+    `解析→p.${hit?.page ?? '-'}/${hit?.sectionId ?? '-'}（PDF ${hit?.pdfPage ?? '-'}），越界拦截${outOfRange ? '✓' : '✗'}，去重后 ${dedupe ? 2 : '?'} 条`,
+  );
+
+  return rows;
+}
+
 function runVariantCases(): RowResult[] {
   const rows: RowResult[] = [];
   const add = (name: string, why: string, ok: boolean, detail: string, gate = '变式题') =>
@@ -1096,6 +1234,7 @@ export function runAll(): Report {  const rows = [
     ...runSelfTestCases(),
     ...runHandwritingCases(),
     ...runKgCases(),
+    ...runTextbookCases(),
     ...runVariantCases(),
     ...runRenderCases(),
     ...runE2ECases(),

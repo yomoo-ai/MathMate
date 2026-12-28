@@ -22,6 +22,7 @@ import {
 } from '../llm/knowledge';
 import { buildFactSheet } from '../llm/factSheet';
 import { hasLlmKey } from '../llm/stub';
+import type { TextbookHit } from '../textbook/kpMap';
 
 type AnyScene = Scene | Scene3D;
 
@@ -39,6 +40,17 @@ export interface KnowledgePanelOpts {
    * 反推名词太多是通用词（"三角形""中点"），记进去会把图谱冲成一片糊。
    */
   onKnowledge?: (args: { points: KnowledgePoint[]; chapter: string }) => void;
+  /** 知识点列表变化时回调（含缓存命中与反推条目），用来刷新场景信息下的教材定位 */
+  onPoints?: (points: KnowledgePoint[]) => void;
+  /**
+   * 教材定位桥：知识点卡上出现「📖 教材 p.x」按钮。
+   * 索引没就绪时 lookup 返回 null，就绪后通过 onReady 触发重绘。
+   */
+  textbook?: {
+    lookup(name: string): TextbookHit | null;
+    openPoint(name: string): boolean;
+    onReady(cb: () => void): void;
+  };
 }
 
 export interface KnowledgePanelApi {
@@ -201,6 +213,16 @@ export function mountKnowledgePanel(
         w.innerHTML = `<b>易错</b>${renderMathText(pt.pitfall)}`;
         card.appendChild(w);
       }
+      const bookHit = opts.textbook?.lookup(pt.name) ?? null;
+      if (bookHit) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'kp-book';
+        b.title = `打开教材：${bookHit.sectionId} ${bookHit.sectionTitle}`;
+        b.textContent = `📖 教材 p.${bookHit.page} · ${bookHit.sectionId}`;
+        b.addEventListener('click', () => opts.textbook?.openPoint(pt.name));
+        card.appendChild(b);
+      }
       list.appendChild(card);
     });
   }
@@ -230,6 +252,7 @@ export function mountKnowledgePanel(
     count.textContent = state.points.length ? `${state.points.length} 条` : '';
     renderPoints();
     renderFoot();
+    opts.onPoints?.(state.points);
   }
 
   // ---------------- 加载 ----------------
@@ -314,6 +337,10 @@ export function mountKnowledgePanel(
 
   tab.addEventListener('click', () => setOpen(drawer.dataset.open !== 'true'));
   closeBtn.addEventListener('click', () => setOpen(false));
+  // 教材映射表是异步加载的：就绪后把已有的知识点卡重绘一遍，补上「📖 教材」按钮
+  opts.textbook?.onReady(() => {
+    if (state.points.length > 0) paint();
+  });
 
   return {
     setScene(args) {

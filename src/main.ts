@@ -34,6 +34,7 @@ import { buildFactSheet } from './llm/factSheet';
 import type { ChatContext } from './llm/chatAgent';
 import type { ChatAction } from './llm/actProtocol';
 import { mountKnowledgePanel } from './ui/knowledgePanel';
+import { mountTextbookPanel } from './ui/textbookPanel';
 import { mountChatPanel } from './ui/chatPanel';
 import { mountPresentationMode, type PresentationHandle } from './ui/presentation';
 import { mountVerifyPanel } from './ui/verifyPanel';
@@ -753,7 +754,67 @@ function currentProblem(): string {
 const knowledgeGraph = mountKnowledgeGraph($<HTMLElement>('kg-panel'), {
   onOpenProblem: (entryId) => openNotebookById(entryId),
 });
-$('kg-btn').addEventListener('click', () => knowledgeGraph.toggle());
+
+// 教材：贴题搜教材 / 知识点自动定位 / 整页图查看。
+// 资源（页面图、OCR、映射表）在站点 /textbook/ 下，不进打包；开发时由 vite 中间件服务。
+const textbookPanel = mountTextbookPanel($<HTMLElement>('book-panel'), {
+  onClose: () => syncNavActive(),
+});
+
+$('kg-btn').addEventListener('click', () => {
+  textbookPanel.close();
+  knowledgeGraph.toggle();
+});
+
+/**
+ * 打开教材弹层（可指定 PDF 页 / 搜索词）。
+ * 同一时间只留一个浮层：先把题目板、题本、错题本收起来，免得叠在一起。
+ */
+function openTextbook(pdfPage?: number, query?: string): void {
+  closeNewDrawer();
+  notebook.close();
+  wrongbook.close();
+  textbookPanel.open(pdfPage, query);
+  syncNavActive();
+}
+
+/**
+ * 当前题目的知识点（知识点抽屉每次变化都会同步过来）。
+ * 用来在右侧「场景信息」下挂一条教材定位：命中的知识点 → 书上哪几页。
+ */
+let scenePoints: Array<{ name: string }> = [];
+
+function renderSceneBook(): void {
+  const old = infoEl.querySelector<HTMLElement>('.sb-book');
+  if (old) old.remove();
+  if (scenePoints.length === 0) return;
+  const seen = new Set<number>();
+  const found: Array<NonNullable<ReturnType<typeof textbookPanel.lookup>>> = [];
+  for (const pt of scenePoints) {
+    const hit = textbookPanel.lookup(pt.name);
+    if (!hit || seen.has(hit.page)) continue;
+    seen.add(hit.page);
+    found.push(hit);
+    if (found.length >= 4) break;
+  }
+  if (found.length === 0) return;
+  const box = document.createElement('div');
+  box.className = 'sb-book';
+  const title = document.createElement('span');
+  title.className = 'sb-book-t';
+  title.textContent = '教材';
+  box.appendChild(title);
+  for (const h of found) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'sb-book-chip';
+    b.textContent = `p.${h.page} · ${h.sectionId} ${h.sectionTitle}`;
+    b.title = `打开教材：${h.chapterTitle} · ${h.sectionId} ${h.sectionTitle}（书 p.${h.page}）`;
+    b.addEventListener('click', () => openTextbook(h.pdfPage));
+    box.appendChild(b);
+  }
+  infoEl.appendChild(box);
+}
 
 function openNotebookById(id: string) {
   const entry = loadEntries().find((e) => e.id === id);
@@ -790,6 +851,21 @@ const knowledgePanel = mountKnowledgePanel(canvasContainer, {
       entryId: loadEntries().find((e) => e.prompt.trim() === prompt)?.id,
       points,
     });
+  },
+  // 知识点变化（含缓存命中与反推条目）→ 刷新场景信息下的教材定位条
+  onPoints: (points) => {
+    scenePoints = points;
+    renderSceneBook();
+  },
+  // 知识点卡上的「📖 教材 p.x」按钮：点开直接跳到对应页
+  textbook: {
+    lookup: (name) => textbookPanel.lookup(name),
+    openPoint: (name) => {
+      const ok = textbookPanel.openPoint(name);
+      if (ok) syncNavActive();
+      return ok;
+    },
+    onReady: (cb) => textbookPanel.onReady(cb),
   },
 });
 
@@ -857,7 +933,14 @@ function applyChatAction(act: ChatAction, undo: boolean) {
 // 开发期调试钩子：没有模型时也能验证"跳步 + 高亮"这条链路（build 后自动消失）
 const devEnv = (import.meta as unknown as { env?: { DEV?: boolean } }).env;
 if (devEnv?.DEV) {
-  (window as unknown as Record<string, unknown>).__mmChatAction = applyChatAction;
+  const dbg = window as unknown as Record<string, unknown>;
+  dbg.__mmChatAction = applyChatAction;
+  // 教材定位的调试钩子：没有模型 Key 也能验证「知识点 → 教材页」这条链路
+  dbg.__mmTextbook = textbookPanel;
+  dbg.__mmBookStrip = (names: string[]) => {
+    scenePoints = names.map((name) => ({ name }));
+    renderSceneBook();
+  };
 }
 
 /** 换场景时同步两块面板：知识点重算，对话清空（题换了，上下文也就失效了） */
@@ -1487,6 +1570,7 @@ function openNewDrawer(pane: DrawerPane = 'gen'): void {
   // 同一时间只留一个左侧浮层，免得题本和新题目板叠在一起
   notebook.close();
   wrongbook.close();
+  textbookPanel.close();
   newDrawer.hidden = false;
   switchDrawerPane(pane);
   syncNavActive();
@@ -1498,12 +1582,13 @@ function closeNewDrawer(): void {
   syncNavActive();
 }
 
-/** 侧栏高亮：学习 / 新题 / 题本 / 错题 互斥，反映当前打开的是谁 */
+/** 侧栏高亮：学习 / 新题 / 题本 / 错题 / 教材 互斥，反映当前打开的是谁 */
 function syncNavActive(): void {
   const states: Array<[string, boolean]> = [
     ['nav-new', !newDrawer.hidden],
     ['notebook-btn', !$('notebook').hidden],
     ['wrongbook-btn', !$('wrongbook').hidden],
+    ['nav-book', textbookPanel.isOpen()],
   ];
   for (const [id, on] of states) $(id).classList.toggle('on', on);
   $('nav-learn').classList.toggle('on', !states.some(([, on]) => on));
@@ -1521,6 +1606,11 @@ $('nav-learn').addEventListener('click', () => {
   closeNewDrawer();
   notebook.close();
   wrongbook.close();
+  textbookPanel.close();
+});
+$('nav-book').addEventListener('click', () => {
+  if (textbookPanel.isOpen()) textbookPanel.close();
+  else openTextbook();
 });
 $('nav-video').addEventListener('click', () => {
   const btn = $<HTMLButtonElement>('step-video');
@@ -1540,8 +1630,14 @@ $('nd-keynote').addEventListener('keydown', (ev) => {
   }
 });
 // 题目板打开时，点题本/错题本入口要让位（原有 toggle 监听照常生效，这里只补收抽屉）
-notebookBtn.addEventListener('click', () => closeNewDrawer());
-wrongbookBtn.addEventListener('click', () => closeNewDrawer());
+notebookBtn.addEventListener('click', () => {
+  closeNewDrawer();
+  textbookPanel.close();
+});
+wrongbookBtn.addEventListener('click', () => {
+  closeNewDrawer();
+  textbookPanel.close();
+});
 
 // 题本/错题本模块自己切 hidden——用 MutationObserver 把变化同步给侧栏高亮
 const navObserver = new MutationObserver(syncNavActive);

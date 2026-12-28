@@ -4267,3 +4267,392 @@ body.present #new-drawer {
     width: 100%;
   }
 }
+
+/* =====================================================================
+ * 教材：弹层（目录 / 检索结果 / 整页图缩放）
+ *
+ * 结构与知识图谱弹层一致（#kg-panel / .kg-sheet），但内部是两栏：
+ * 左栏目录或搜索结果，右栏整页图 + 翻页 + 缩放条。
+ * 暖色系沿用布局 v2 的变量，不另起一套颜色。
+ * ===================================================================== */
+#book-panel {
+  position: fixed;
+  inset: 0;
+  z-index: 76;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(20, 24, 33, 0.42);
+  backdrop-filter: blur(3px);
+}
+#book-panel[hidden] {
+  display: none;
+}
+.bk-sheet {
+  width: min(1260px, 96vw);
+  height: min(900px, 94vh);
+  display: flex;
+  flex-direction: column;
+  background: #fffdfa;
+  border-radius: 16px;
+  box-shadow: 0 24px 60px rgba(16, 24, 40, 0.3);
+  overflow: hidden;
+}
+.bk-tools {
+  padding: 10px 14px;
+  background: #fffdfa;
+}
+.bk-tools input {
+  border-radius: 10px;
+  padding: 7px 12px;
+  font-size: 13px;
+}
+.bk-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+/* 左栏：目录 / 搜索结果 */
+.bk-side {
+  width: 300px;
+  flex-shrink: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid #efe7db;
+  background: #fffaf3;
+}
+.bk-side-title {
+  padding: 10px 14px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+.bk-toc,
+.bk-results {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 10px 12px;
+}
+.bk-toc[hidden],
+.bk-results[hidden] {
+  display: none;
+}
+.bk-ch {
+  margin-bottom: 4px;
+}
+.bk-ch-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  border: none;
+  background: none;
+  padding: 7px 8px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.bk-ch-title:hover {
+  background: var(--accent-soft);
+}
+.bk-ch-title.on {
+  color: var(--accent);
+}
+.bk-ch-title i,
+.bk-sec i {
+  flex-shrink: 0;
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-3);
+}
+.bk-sec {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  border: none;
+  background: none;
+  padding: 5px 8px 5px 14px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+}
+.bk-sec:hover {
+  background: var(--accent-soft);
+}
+.bk-sec.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.bk-sec-id {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.bk-sec-title {
+  flex: 1;
+  min-width: 0;
+}
+.bk-hit {
+  display: block;
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 8px 10px;
+  border: 1px solid #f0e6d8;
+  border-radius: 10px;
+  background: #fff;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bk-hit:hover {
+  border-color: var(--accent-line);
+}
+.bk-hit.on {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.bk-hit-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.bk-hit-head i {
+  flex-shrink: 0;
+  font-style: normal;
+  font-weight: 700;
+  color: var(--accent);
+}
+.bk-hit-sec {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bk-hit-snip {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.bk-empty {
+  margin: 0;
+  padding: 14px 6px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-3);
+}
+/* 右栏：整页图 + 底部工具条 */
+.bk-viewer {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: #f3eee6;
+}
+.bk-stage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+  text-align: center;
+  /* 放大后图片比视口宽：用块级居中 + margin auto，不用 flex 居中。
+     flex 居中会把左侧溢出部分裁掉，滚也滚不回去 */
+}
+.bk-stage img {
+  display: inline-block;
+  width: 100%;
+  max-width: none;
+  height: auto;
+  vertical-align: top;
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 4px 18px rgba(16, 24, 40, 0.16);
+  user-select: none;
+}
+.bk-stage img[hidden] {
+  display: none;
+}
+.bk-stage-msg {
+  margin: 0;
+  padding: 48px 20px;
+  font-size: 12.5px;
+  line-height: 1.8;
+  color: var(--text-2);
+  white-space: pre-wrap;
+}
+.bk-stage-msg[hidden] {
+  display: none;
+}
+.bk-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: #fff;
+  border-top: 1px solid #efe7db;
+}
+.bk-btn {
+  min-width: 30px;
+  padding: 4px 10px;
+  border: 1px solid #eadfce;
+  border-radius: 8px;
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.bk-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+.bk-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+.bk-btn.bk-fit {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.bk-btn.bk-fit.on {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+.bk-pos {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.bk-pos input {
+  width: 52px;
+  padding: 3px 4px;
+  border: 1px solid #eadfce;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  text-align: center;
+  color: var(--text);
+  background: #fffdfa;
+}
+.bk-pos input:focus {
+  outline: none;
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.bk-sp {
+  flex: 1;
+}
+.bk-zoom {
+  min-width: 44px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+#book-panel .nb-foot {
+  background: #fffaf3;
+  border-top-color: #efe7db;
+}
+.bk-loc {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+/* 知识点卡上的「📖 教材 p.x」入口 */
+.kp-book {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 4px 10px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.08s ease;
+}
+.kp-book:hover {
+  background: #ffe4cf;
+}
+.kp-book:active {
+  transform: translateY(1px);
+}
+
+/* 右侧「场景信息」下的教材定位条：当前题目的知识点命中了哪几页教材 */
+.sb-book {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px dashed #ecdcc8;
+}
+.sb-book-t {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-3);
+  letter-spacing: 0.02em;
+}
+.sb-book-chip {
+  padding: 2px 9px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.sb-book-chip:hover {
+  background: #ffe4cf;
+}
+
+/* 投屏时只留图与讲解：教材弹层、遮罩一律不出现 */
+body.present #book-panel {
+  display: none;
+}
+
+@media (max-width: 920px) {
+  .bk-sheet {
+    width: 100vw;
+    height: 100vh;
+    border-radius: 0;
+  }
+  .bk-side {
+    width: 220px;
+  }
+}
