@@ -13,6 +13,7 @@
  */
 
 import { askTutor, type ChatContext } from '../llm/chatAgent';
+import type { BookChatContext } from '../textbook/retrieve';
 import {
   describeAction,
   sanitizeAction,
@@ -29,6 +30,10 @@ export interface ChatPanelOpts {
   bubbleHost: HTMLElement;
   /** 每次提问时现取上下文 */
   getContext: () => ChatContext;
+  /** 每题现取教材依据（可选）：问题相关的教材页 + 学生正在看的页；拿不到就照常回答 */
+  getBook?: (question: string, problem: string) => Promise<BookChatContext | null>;
+  /** 点了回答里的教材出处 chip：打开教材对应页（书上印的页码） */
+  onOpenBook?: (printedPage: number) => void;
   /** 执行联动（undo=true 表示撤销高亮） */
   onAction: (act: ChatAction, undo: boolean) => void;
   /** 面板被打开时通知外部（视频工作台借此暂停播放） */
@@ -48,9 +53,29 @@ export interface ChatPanelApi {
   moveTo(mount: HTMLElement, bubbleHost: HTMLElement): void;
   /** 搬回挂载时的原位 */
   moveBack(): void;
+  /** 往输入框预填一句话（「问这一页」用），并选中方便直接改 */
+  prefill(text: string): void;
 }
 
-const QUICK = ['这一步为什么要这么做', '用到的定理是什么', '还有别的解法吗'];
+interface ChatChip {
+  label: string;
+  title?: string;
+  /** 撤销联动的 chip：点后置灰；教材出处 chip 可反复点 */
+  undo?: boolean;
+  onClick?: () => void;
+}
+
+const QUICK = ['这一步为什么要这么做', '用到的定理是什么', '教材上怎么讲这一步', '还有别的解法吗'];
+
+/** 本次上下文里允许引用的教材页（书上印的页码）：与检索结果一一对应，防模型编页码 */
+function bookPagesOf(ctx: ChatContext): Set<number> {
+  const set = new Set<number>();
+  if (ctx.book) {
+    for (const p of ctx.book.pages) set.add(p.page);
+    if (ctx.book.current) set.add(ctx.book.current.page);
+  }
+  return set;
+}
 
 export function mountChatPanel(opts: ChatPanelOpts): ChatPanelApi {
   const history: ChatMessage[] = [];
@@ -176,7 +201,7 @@ export function mountChatPanel(opts: ChatPanelOpts): ChatPanelApi {
   function addAssistant(): {
     el: HTMLElement;
     setStream: (text: string) => void;
-    finish: (text: string, chips: string[], onChip?: () => void) => void;
+    finish: (text: string, chips: ChatChip[]) => void;
     fail: (msg: string) => void;
   } {
     const row = document.createElement('div');
@@ -223,21 +248,26 @@ export function mountChatPanel(opts: ChatPanelOpts): ChatPanelApi {
           list.scrollTop = list.scrollHeight;
         });
       },
-      finish(text: string, chips: string[], onChip?: () => void) {
+      finish(text: string, chips: ChatChip[]) {
         stopStream();
         b.innerHTML = renderMathText(text);
         for (const c of chips) {
           const chip = document.createElement('button');
           chip.type = 'button';
-          chip.className = 'chat-act-chip';
-          chip.textContent = c;
-          if (onChip) {
-            chip.title = '点一下撤销这次联动';
+          chip.className = c.undo ? 'chat-act-chip' : 'chat-act-chip book';
+          chip.textContent = c.label;
+          if (c.title) chip.title = c.title;
+          if (c.onClick) {
             chip.addEventListener('click', () => {
-              onChip();
-              chip.disabled = true;
-              chip.classList.add('done');
+              c.onClick?.();
+              // 撤销联动是一次性的；教材出处可以反复打开
+              if (c.undo) {
+                chip.disabled = true;
+                chip.classList.add('done');
+              }
             });
+          } else {
+            chip.disabled = true;
           }
           acts.appendChild(chip);
         }
@@ -292,6 +322,16 @@ export function mountChatPanel(opts: ChatPanelOpts): ChatPanelApi {
       return;
     }
 
+    // 教材依据：本地检索（不调模型、不额外花钱）；资源缺失或检索失败都不拦答疑
+    if (opts.getBook) {
+      try {
+        const book = await opts.getBook(question, ctx.problem);
+        if (book && (book.current || book.pages.length > 0)) ctx = { ...ctx, book };
+      } catch {
+        /* 教材资源没部署时照常回答 */
+      }
+    }
+
     abort = new AbortController();
     let acc = '';
     try {
@@ -308,10 +348,27 @@ export function mountChatPanel(opts: ChatPanelOpts): ChatPanelApi {
       const clean = res.text || acc.replace(/<<[\s\S]*$/, '').trim();
       if (!clean) throw new Error('模型这次没有给出内容，再问一次试试。');
 
-      // 白名单过滤：越界/不存在的 id 一律丢弃
-      const act = sanitizeAction(res.action, ctx.steps.length, ctx.ids);
-      const chips = act ? describeAction(act, act.jump ? ctx.steps[act.jump - 1]?.title : undefined) : [];
-      bot.finish(clean, chips, act ? () => opts.onAction(act, true) : undefined);
+      // 白名单过滤：越界/不存在的 id、没喂给模型的教材页码一律丢弃
+      const act = sanitizeAction(res.action, ctx.steps.length, ctx.ids, bookPagesOf(ctx));
+      const chips: ChatChip[] = [];
+      if (act?.book !== undefined) {
+        const page = act.book;
+        const meta = [...(ctx.book?.pages ?? []), ...(ctx.book?.current ? [ctx.book.current] : [])].find(
+          (p) => p.page === page,
+        );
+        const sec = meta?.sectionTitle ? ` · ${[meta.sectionId, meta.sectionTitle].filter(Boolean).join(' ')}` : '';
+        chips.push({
+          label: `📖 教材 p.${page}${sec}`,
+          title: '打开教材这一页',
+          onClick: () => opts.onOpenBook?.(page),
+        });
+      }
+      if (act) {
+        for (const label of describeAction(act, act.jump ? ctx.steps[act.jump - 1]?.title : undefined)) {
+          chips.push({ label, title: '点一下撤销这次联动', undo: true, onClick: () => opts.onAction(act, true) });
+        }
+      }
+      bot.finish(clean, chips);
       if (act) opts.onAction(act, false);
 
       history.push({ role: 'user', content: question });
@@ -349,7 +406,7 @@ export function mountChatPanel(opts: ChatPanelOpts): ChatPanelApi {
   function emptyHint(): HTMLElement {
     const h = document.createElement('p');
     h.className = 'chat-hint';
-    h.textContent = '就这道题随便问：某一步为什么这么做、某个结论怎么来的、还有没有别的解法。';
+    h.textContent = '就这道题随便问：某一步为什么这么做、某个结论怎么来的、教材上怎么讲、还有没有别的解法。';
     return h;
   }
 
@@ -374,6 +431,13 @@ export function mountChatPanel(opts: ChatPanelOpts): ChatPanelApi {
     open: () => setOpen(true),
     close: () => setOpen(false),
     isOpen: () => panel.dataset.open === 'true',
+    prefill(text: string) {
+      input.value = text;
+      if (window.matchMedia('(min-width: 900px)').matches) {
+        input.focus();
+        input.select();
+      }
+    },
     moveTo(mount, bubbleHost) {
       panel.classList.add('in-video');
       bubble.classList.add('in-video');

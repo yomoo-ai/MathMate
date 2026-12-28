@@ -759,6 +759,13 @@ const knowledgeGraph = mountKnowledgeGraph($<HTMLElement>('kg-panel'), {
 // 资源（页面图、OCR、映射表）在站点 /textbook/ 下，不进打包；开发时由 vite 中间件服务。
 const textbookPanel = mountTextbookPanel($<HTMLElement>('book-panel'), {
   onClose: () => syncNavActive(),
+  // 「问这一页」：收起教材，带着刚才那一页打开问一问（教材面板里已暂存该页，下一次提问带上它）
+  onAskPage: () => {
+    textbookPanel.close();
+    chatPanel.open();
+    chatPanel.prefill('这页的核心内容是什么？');
+    syncNavActive();
+  },
 });
 
 $('kg-btn').addEventListener('click', () => {
@@ -893,6 +900,15 @@ const chatPanel = mountChatPanel({
   mount: $('stage-col'),
   bubbleHost: stageEl,
   getContext: chatContext,
+  // 教材依据：问题检索 1~2 页 + 正在看的页；当前题目的知识点用来兜底定位定义页
+  getBook: (question, problem) => textbookPanel.contextFor(question, problem, scenePoints.map((p) => p.name)),
+  // 回答里的「📖 教材 p.x」chip：打开教材弹层对应页
+  onOpenBook: (printed) => {
+    closeNewDrawer();
+    notebook.close();
+    wrongbook.close();
+    if (textbookPanel.openPrinted(printed)) syncNavActive();
+  },
   onAction: applyChatAction,
   // 视频播放中点开提问 → 自动暂停，别让讲解自己往下走
   onOpen: () => videoStudio.pauseIfPlaying(),

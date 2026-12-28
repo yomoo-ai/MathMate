@@ -44,6 +44,7 @@ import { clusterCenters, clusterSlot, starNeighbors, strongEdges } from '../ui/k
 import { validateManifest, sectionAt, printedPageOf, pdfPageOf } from '../textbook/bookStore';
 import { buildKpIndex, lookupKp, resolveKpHit, lookupPoints } from '../textbook/kpMap';
 import { buildIndex, searchBook, rerankBySection } from '../textbook/search';
+import { findExcerpts, makeExcerpt, clipExcerpt } from '../textbook/retrieve';
 import { normalizeTranscript, normalizeWorkReview } from '../llm/handwriting';
 import { evalVec3 } from '../protocol/expr';
 import type { Point3Object, Scene3D, Scene3DObject, Vec3 } from '../protocol/scene3d';
@@ -935,6 +936,49 @@ function runTextbookCases(): RowResult[] {
     '映射表手改写出界页码不能把查看器带到不存在的页；同一页被两个知识点命中只出一个按钮',
     hitOk && outOfRange && dedupe,
     `解析→p.${hit?.page ?? '-'}/${hit?.sectionId ?? '-'}（PDF ${hit?.pdfPage ?? '-'}），越界拦截${outOfRange ? '✓' : '✗'}，去重后 ${dedupe ? 2 : '?'} 条`,
+  );
+
+  // ---- 问一问教材依据：只取正文页、排除已带的页、泛问题用题面兜底、不可信不硬凑 ----
+  const exDocs = [
+    { pdfPage: 2, text: '目录 基本不等式 44' },
+    { pdfPage: 50, text: '2.2 基本不等式\n如果a>0，b>0，那么√ab≤(a+b)/2，当且仅当a=b时取等号。' },
+    { pdfPage: 51, text: '基本不等式在实际问题中的应用：用篱笆围一个矩形菜园，问长宽各为多少时面积最大。' },
+    // 垫一批无关页，让 idf 接近真实全书（259 页）：检索分数量级才一致，门槛测试才有意义
+    ...Array.from({ length: 80 }, (_, i) => ({
+      pdfPage: 100 + i,
+      text: `复习参考题 ${i + 1}：本章综合训练，巩固所学内容，梳理知识结构。`,
+    })),
+  ];
+  const exIdx = buildIndex(exDocs);
+  const exText = (p: number) => exDocs.find((d) => d.pdfPage === p)?.text ?? '';
+  const exSections = [{ id: '2.2', title: '基本不等式', from: 50, to: 55 }];
+  const mkEx = (o: { query: string; fallbackQuery?: string; exclude?: number[]; limit?: number }) =>
+    m ? findExcerpts({ index: exIdx, manifest: m, sections: exSections, textOf: exText, ...o }) : [];
+  const ex1 = mkEx({ query: '基本不等式', limit: 1 });
+  const exSkip = mkEx({ query: '基本不等式', exclude: [50], limit: 2 });
+  const exFallback = mkEx({
+    query: '这一步为什么要这么做',
+    fallbackQuery: '用篱笆围一个矩形菜园，面积最大时长宽各为多少',
+    limit: 1,
+  });
+  const exWeak = mkEx({ query: '为什么折后依然垂直' });
+  const exFront = m ? makeExcerpt(m, 2, '目录 基本不等式 44') : null;
+  const exClipped = clipExcerpt('一二三四五六七八九十', 5);
+  add(
+    '教材依据：只取正文页、排除已带的页、问题太泛用题面兜底、不可信就不硬凑',
+    '封面目录没有节归属不能当出处；泛问题（「这一步为什么」）直接搜会搜到「这一」「一步」的杂页，必须退到题面；必修一没有的内容宁可不给页码也不塞无关页',
+    ex1.length === 1 &&
+      ex1[0]?.page === 44 &&
+      ex1[0]?.sectionId === '2.2' &&
+      ex1[0]?.text.includes('当且仅当') &&
+      exSkip.length === 1 &&
+      exSkip[0]?.page === 45 &&
+      exFallback.length === 1 &&
+      exFallback[0]?.page === 45 &&
+      exWeak.length === 0 &&
+      exFront === null &&
+      exClipped === '一二三四…',
+    `常识→p.${ex1[0]?.page ?? '-'}，排除后→p.${exSkip[0]?.page ?? '-'}，泛问题兜底→p.${exFallback[0]?.page ?? '-'}，不可信→${exWeak.length}页，前置页→${exFront === null ? '拦截' : '漏出'}，截断=${exClipped}`,
   );
 
   return rows;
@@ -2236,6 +2280,46 @@ function runLearningCases(): RowResult[] {
       mk(
         '联动：收尾把正文与指令拆开',
         '正文里不能残留标记，指令也不能丢——两个错一个都会让联动失效',
+        ok,
+        JSON.stringify(r),
+      ),
+    );
+  }
+
+  // ⑥b 教材出处：book 页码必须过本次检索页白名单
+  {
+    const okAct = sanitizeAction({ jump: 2, focus: ['BE'], book: 44 }, 4, ids, new Set([44, 45]));
+    const onlyBook = sanitizeAction({ book: 44 }, 4, ids, new Set([44]));
+    const notAllowed = sanitizeAction({ book: 99 }, 4, ids, new Set([44, 45]));
+    const noWhite = sanitizeAction({ book: 44 }, 4, ids);
+    const ok =
+      okAct?.book === 44 &&
+      okAct.jump === 2 &&
+      okAct.focus?.[0] === 'BE' &&
+      onlyBook?.book === 44 &&
+      notAllowed === null &&
+      noWhite === null;
+    rows.push(
+      mk(
+        '联动：教材页码必须过本次检索页白名单',
+        '模型自己编一个「教材 p.99」会把学生带到不存在的页；没喂给模型的页码一律丢弃',
+        ok,
+        `${JSON.stringify(okAct)} / 仅出处=${JSON.stringify(onlyBook)} / 越界=${JSON.stringify(notAllowed)} / 无白名单=${JSON.stringify(noWhite)}`,
+      ),
+    );
+  }
+
+  // ⑥c 只标教材出处（没有 jump/focus）的指令也能拆出来
+  {
+    const r = splitReply('由基本不等式可得，当且仅当 a=b 时取等号。\n<<act {"book":44}>>');
+    const ok =
+      r.text === '由基本不等式可得，当且仅当 a=b 时取等号。' &&
+      r.action?.book === 44 &&
+      r.action.jump === undefined;
+    rows.push(
+      mk(
+        '联动：收尾能拆出教材出处（只有 book 也能解析）',
+        '只标出处不跳步时，指令不能因为"没有 jump/focus"被丢掉',
         ok,
         JSON.stringify(r),
       ),

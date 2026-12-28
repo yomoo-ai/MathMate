@@ -16,6 +16,8 @@ export interface ChatAction {
   jump?: number;
   /** 要强调的对象 id */
   focus?: string[];
+  /** 引用了哪一页教材（书上印的页码；必须在本次检索到的页里） */
+  book?: number;
 }
 
 export interface ChatMessage {
@@ -40,7 +42,9 @@ function toAction(raw: string): ChatAction | null {
     const f = o.focus.filter((x): x is string => typeof x === 'string' && x.trim() !== '');
     if (f.length) act.focus = f;
   }
-  return act.jump !== undefined || act.focus ? act : null;
+  const b = Number(o.book);
+  if (Number.isInteger(b) && b > 0) act.book = b;
+  return act.jump !== undefined || act.focus !== undefined || act.book !== undefined ? act : null;
 }
 
 /**
@@ -71,13 +75,16 @@ export function stripActStream(
 }
 
 /**
- * 白名单：跳步必须在 1..stepCount，高亮必须是场景里真有的 id，最多 3 个。
- * 全部不合法就返回 null —— 宁可不动图，也不要动错。
+ * 白名单：跳步必须在 1..stepCount，高亮必须是场景里真有的 id，最多 3 个；
+ * 教材页码必须是本次喂给模型的教材片段里出现过的书上印页码（由调用方传入），
+ * 防止模型自己编一个"教材 p.44"出来。
+ * 全部不合法就返回 null —— 宁可不动图/不出处，也不要出错。
  */
 export function sanitizeAction(
   act: ChatAction | null,
   stepCount: number,
   ids: Iterable<string>,
+  bookPages?: Iterable<number>,
 ): ChatAction | null {
   if (!act) return null;
   const idSet = ids instanceof Set ? (ids as Set<string>) : new Set(ids);
@@ -94,7 +101,11 @@ export function sanitizeAction(
     }
     if (f.length) out.focus = f;
   }
-  return out.jump !== undefined || out.focus ? out : null;
+  if (typeof act.book === 'number' && Number.isInteger(act.book)) {
+    const allowed = bookPages instanceof Set ? (bookPages as Set<number>) : new Set(bookPages ?? []);
+    if (allowed.has(act.book)) out.book = act.book;
+  }
+  return out.jump !== undefined || out.focus !== undefined || out.book !== undefined ? out : null;
 }
 
 /** 联动结果的小标签文案（挂在回答下方） */

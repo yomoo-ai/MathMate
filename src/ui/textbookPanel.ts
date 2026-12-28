@@ -24,11 +24,19 @@ import {
 } from '../textbook/bookStore';
 import { buildKpIndex, lookupKp, resolveKpHit, type KpIndex, type TextbookHit } from '../textbook/kpMap';
 import { buildIndex, rerankBySection, searchBook, type BookIndex, type SearchHit, type SectionSpan } from '../textbook/search';
+import {
+  findExcerpts,
+  makeExcerpt,
+  type BookChatContext,
+  type BookExcerpt,
+} from '../textbook/retrieve';
 
 export interface TextbookPanelOpts {
   /** 教材资源根路径，默认 /textbook/rjb-a-bx1 */
   base?: string;
   onClose?: () => void;
+  /** 点了「问这一页」：带着当前页去问一问（由外部打开聊天面板） */
+  onAskPage?: (printedPage: number) => void;
 }
 
 export interface TextbookPanelApi {
@@ -42,6 +50,13 @@ export interface TextbookPanelApi {
   lookup(name: string): TextbookHit | null;
   /** 知识点 → 打开对应页；未命中返回 false */
   openPoint(name: string): boolean;
+  /** 按书上印的页码打开教材页；页码不存在返回 false */
+  openPrinted(printedPage: number): boolean;
+  /**
+   * 问一问的教材依据：按问题检索 1~2 页；教材开着或刚点「问这一页」时带上当前页。
+   * 没有可信依据时返回 null（不硬凑出处）。
+   */
+  contextFor(query: string, fallbackQuery?: string, hints?: string[]): Promise<BookChatContext | null>;
   isReady(): boolean;
   onReady(cb: () => void): void;
 }
@@ -74,12 +89,17 @@ export function mountTextbookPanel(root: HTMLElement, opts: TextbookPanelOpts = 
   const zoomFitBtn = q<HTMLButtonElement>('#bk-zoom-fit');
   const locEl = q<HTMLElement>('#bk-loc');
   const hintEl = q<HTMLElement>('#bk-hint');
+  const askBtn = q<HTMLButtonElement>('#bk-ask-page');
 
   let manifest: BookManifest | null = null;
   let kpIndex: KpIndex | null = null;
   let loadError = '';
   let ready = false;
   const readyCbs: Array<() => void> = [];
+  /** init 完成（无论成功失败）时通知 contextFor 的等待者 */
+  const initWaiters: Array<() => void> = [];
+  /** 点了「问这一页」后暂存的 PDF 页：面板收起后由下一次提问取走 */
+  let chatPinPdf: number | null = null;
 
   let currentPdf = 0;
   let lastPdf = 7;
@@ -125,6 +145,7 @@ export function mountTextbookPanel(root: HTMLElement, opts: TextbookPanelOpts = 
         /* 回调异常不影响面板 */
       }
     }
+    for (const resolve of initWaiters.splice(0)) resolve();
   }
 
   async function fetchJson(url: string): Promise<unknown> {
@@ -248,6 +269,7 @@ export function mountTextbookPanel(root: HTMLElement, opts: TextbookPanelOpts = 
       : printed >= 1
         ? `书 p.${printed}`
         : `前置页（PDF 第 ${pdf} 页）`;
+    askBtn.disabled = printed < 1; // 封面、目录页不参与教材问答
     markActive();
     if (fromSearch) {
       resultPdf = pdf;
@@ -390,8 +412,80 @@ export function mountTextbookPanel(root: HTMLElement, opts: TextbookPanelOpts = 
     }
   }
 
+  // ---------------- 问一问的教材依据 ----------------
+  function whenReady(): Promise<void> {
+    if (ready) return Promise.resolve();
+    return new Promise((resolve) => initWaiters.push(resolve));
+  }
+
+  /** 某页的教材片段（正文页才行；前置页/无文字返回 null） */
+  function excerptAt(pdfPage: number): BookExcerpt | null {
+    if (!manifest) return null;
+    return makeExcerpt(manifest, pdfPage, textPages.get(pdfPage) ?? '');
+  }
+
+  /**
+   * 教材依据（问一问每次提问现取）：
+   *   1. 学生正在看的页：面板开着取当前页；刚点过「问这一页」取接力页（用一次）；
+   *   2. 问题里点了知识点名（「基本不等式为什么…」）→ kp-map 定义页；
+   *   3. 否则用当前题目的知识点（hints）兜一个定义页；
+   *   4. 再用全文检索补到最多 2 页（已在上下文里的页排除）。
+   * 已有知识点/当前页时，检索只用问题本身（不拿题面兜底），泛问题就不会塞无关页。
+   */
+  async function contextFor(query: string, fallbackQuery = '', hints: string[] = []): Promise<BookChatContext | null> {
+    await whenReady();
+    if (!manifest) return null;
+    // 闭包里 TS 不再保留 manifest 的非空收窄，先存一份
+    const mf = manifest;
+    await ensureTextIndex();
+
+    const focusPdf = !root.hidden && currentPdf > 0 ? currentPdf : chatPinPdf;
+    chatPinPdf = null;
+    const current = focusPdf ? excerptAt(focusPdf) : null;
+    const pages: BookExcerpt[] = [];
+    const exclude: number[] = current ? [current.pdfPage] : [];
+
+    // 「这页讲了什么」这类问题：只带当前页，不拿"这页/内容/什么"去全书乱搜
+    const aboutThisPage = /这(?:一)?页|本页|当前页/.test(query);
+    const addKp = (name: string): boolean => {
+      if (!kpIndex || pages.length >= 2) return false;
+      const item = lookupKp(kpIndex, name);
+      const hit = item ? resolveKpHit(mf, item) : null;
+      const ex = hit ? excerptAt(hit.pdfPage) : null;
+      if (!ex || exclude.includes(ex.pdfPage)) return false;
+      pages.push(ex);
+      exclude.push(ex.pdfPage);
+      return true;
+    };
+
+    if (query.trim()) addKp(query);
+    if (pages.length === 0) {
+      for (const name of hints) {
+        if (addKp(name)) break;
+      }
+    }
+    if (bookIndex && pages.length < 2 && !(aboutThisPage && current)) {
+      pages.push(
+        ...findExcerpts({
+          index: bookIndex,
+          manifest: mf,
+          sections: sectionSpans(),
+          textOf: (pdf) => textPages.get(pdf) ?? '',
+          query,
+          // 已经有知识点/当前页垫底时不再用题面兜底：泛问题搜索本就不可信，别塞无关页
+          fallbackQuery: pages.length === 0 ? fallbackQuery : '',
+          exclude,
+          limit: 2 - pages.length,
+        }),
+      );
+    }
+    if (!current && pages.length === 0) return null;
+    return current ? { pages, current } : { pages };
+  }
+
   // ---------------- 打开 / 关闭 ----------------
   function open(pdfPage?: number, query?: string): void {
+    chatPinPdf = null;
     const wasHidden = root.hidden;
     root.hidden = false;
     document.body.classList.add('book-open');
@@ -422,6 +516,13 @@ export function mountTextbookPanel(root: HTMLElement, opts: TextbookPanelOpts = 
 
   // ---------------- 事件 ----------------
   q<HTMLButtonElement>('#bk-close').addEventListener('click', close);
+  askBtn.addEventListener('click', () => {
+    if (!manifest || !currentPdf) return;
+    const printed = printedPageOf(manifest, currentPdf);
+    if (printed < 1) return;
+    chatPinPdf = currentPdf;
+    opts.onAskPage?.(printed);
+  });
   root.addEventListener('mousedown', (ev) => {
     if (ev.target === root) close();
   });
@@ -531,6 +632,14 @@ export function mountTextbookPanel(root: HTMLElement, opts: TextbookPanelOpts = 
       open(hit.pdfPage);
       return true;
     },
+    openPrinted(printedPage: number): boolean {
+      if (!manifest) return false;
+      const p = Math.round(printedPage);
+      if (!Number.isFinite(p) || p < 1 || p > lastPrinted()) return false;
+      open(pdfPageOf(manifest, p));
+      return true;
+    },
+    contextFor,
     isReady: () => ready,
     onReady(cb: () => void) {
       if (ready) queueMicrotask(cb);

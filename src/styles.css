@@ -4730,3 +4730,21 @@ body.present #book-panel {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* 教材「问这一页」按钮 + 问一问的教材出处 chip */
+.nb-head .bk-ask {
+  flex-shrink: 0;
+  padding: 4px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  border-radius: 999px;
+}
+.chat-act-chip.book {
+  background: #fff4e8;
+  color: #b45309;
+  border-color: #f7c99b;
+  cursor: pointer;
+}
+.chat-act-chip.book:hover {
+  background: #ffe8d2;
+}

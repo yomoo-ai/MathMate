@@ -16,6 +16,8 @@
 import type { ChatAction, ChatMessage } from './actProtocol';
 import { stripActStream } from './actProtocol';
 import { streamChat } from './stub';
+import type { BookChatContext, BookExcerpt } from '../textbook/retrieve';
+import { clipExcerpt } from '../textbook/retrieve';
 
 /** 一次对话需要的全部上下文（每次提问都重带，不靠模型记） */
 export interface ChatContext {
@@ -29,6 +31,8 @@ export interface ChatContext {
   stepIndex: number;
   /** 场景里真实存在的对象 id（高亮的白名单） */
   ids: string[];
+  /** 教材依据（可选）：检索到的相关页 + 学生正在看的那一页 */
+  book?: BookChatContext;
 }
 
 /** 历史最多留几轮（一问一答算一轮）：再多就挤掉事实底稿的位置了 */
@@ -36,6 +40,21 @@ export const MAX_HISTORY_TURNS = 8;
 
 function systemPrompt(ctx: ChatContext): string {
   const n = ctx.steps.length;
+  const hasBook = !!ctx.book && (ctx.book.pages.length > 0 || !!ctx.book.current);
+  const bookRules = hasBook
+    ? `
+【教材依据】
+下面附了「人教版 A 版·数学必修一」的教材片段，文字来自 OCR，公式可能有错字。
+- 学生的问题如果教材里有讲：优先按教材的定义、说法和推导来答，并写明出处，写成「教材 p.44 · 2.2 基本不等式」这种形式；
+- 教材没讲到的（别的章节、延伸技巧）：可以用你自己的知识补充，但要点明「教材此处未展开」，不能把补充内容说成教材原文；
+- 公式识别不清就不要硬抄，说"以教材原图为准"；
+- 只能引用「教材片段」里出现过的页码（书上印的页码）；标了「学生正在看」的那一页，和问题相关就结合它答，无关就忽略。
+`
+    : '';
+  const bookAct = hasBook
+    ? `
+- book：回答引用了某一页教材时填那一页书上印的页码（只能从教材片段里给出的页码里选，最多一个）；只想标出处也可以只写 <<act {"book":44}>>；没有引用教材就不要写；`
+    : '';
   return `你是 MathMate 的答疑老师，正在陪学生看一道已经画好图的数学题。
 
 【最高优先级：以已验事实为准】
@@ -48,18 +67,35 @@ function systemPrompt(ctx: ChatContext): string {
 - 学生问"这一步为什么"，要讲**动机**（为什么想到这么做），不要复述步骤原文；
 - 口语、短：一般 3~6 句；只有必须写式子时才用公式，公式用 $...$，整行不要超过一行；
 - 不重复题目原文，不输出 JSON，不画图（图已经有了）；不确定就说不确定，别编。
-
+${bookRules}
 【范围】
 - 数学问题都答，包括他顺口问的别的数学题；
 - 非数学（写作、编程、闲聊、别的科目）就回一句"我只帮你看数学题"，不要展开。
 
 【画面联动（可选，最多一条）】
-如果学生明确要求"跳到第几步/回到前面/看某条线"，在**回答的最后一行**追加：
+如果学生明确要求"跳到第几步/回到前面/看某条线"，或者回答引用了教材，在**回答的最后一行**追加：
 <<act {"jump":2,"focus":["BE","A1O"]}>>
 - jump：步骤序号，1 到 ${n || 0}；不是明确要求跳步就不要写；
-- focus：要强调的对象 id，只能从下面的「可用 id」里挑，最多 3 个；
-- 不需要动图就**完全不要写这一行**，也不要解释这个格式。
+- focus：要强调的对象 id，只能从下面的「可用 id」里挑，最多 3 个；${bookAct}
+- 既不需要动图、也不需要标教材出处时，**完全不要写这一行**，也不要解释这个格式。
 ${n === 0 ? '\n（本题没有分步讲解，不要写 jump。）' : ''}`;
+}
+
+function bookLabel(p: BookExcerpt): string {
+  const sec = [p.sectionId, p.sectionTitle].filter(Boolean).join(' ');
+  return sec ? `p.${p.page} · ${sec}` : `p.${p.page}`;
+}
+
+/** 把教材片段拼成提示词块；没给教材上下文就返回空串（不占 token） */
+export function bookBlock(book: BookChatContext | undefined): string {
+  if (!book) return '';
+  const parts: string[] = [];
+  for (const p of book.pages) parts.push(`### 教材 ${bookLabel(p)}\n${clipExcerpt(p.text)}`);
+  if (book.current) {
+    parts.push(`### 学生正在看的教材页 ${bookLabel(book.current)}\n${clipExcerpt(book.current.text, 1000)}`);
+  }
+  if (parts.length === 0) return '';
+  return `【教材片段（OCR，公式可能失真；只能引用这些页码）】\n${parts.join('\n\n')}`;
 }
 
 function userPrompt(ctx: ChatContext, question: string): string {
@@ -78,8 +114,11 @@ function userPrompt(ctx: ChatContext, question: string): string {
     `【解题步骤】\n${stepLines}`,
     `【学生当前看到的位置】${cur}`,
     `【可用 id（focus 只能从这里挑）】${ctx.ids.slice(0, 80).join('、')}`,
+    bookBlock(ctx.book),
     `【学生的问题】${question}`,
-  ].join('\n\n');
+  ]
+    .filter((s) => s !== '')
+    .join('\n\n');
 }
 
 /** 只保留最近 N 轮历史（成对裁剪，避免把 user/assistant 拆散） */
