@@ -393,6 +393,11 @@
         </div>
         <div class="kg-tools">
           <input id="kg-search" type="text" placeholder="搜知识点…" autocomplete="off" />
+          <div class="kg-th" id="kg-th" role="group" aria-label="全景显示哪些关联">
+            <button class="kg-th-btn on" data-th="2" title="只画至少共同出现在 2 道题里的关联">≥2 题</button>
+            <button class="kg-th-btn" data-th="3" title="只画至少共同出现在 3 道题里的关联">≥3 题</button>
+            <button class="kg-th-btn" data-th="1" title="显示全部关联（含只共现过 1 次的弱关联）">全部</button>
+          </div>
           <button class="btn" data-action="scan" title="逐题让模型整理知识点并记进图谱（会消耗 API 调用）">
             扫描题本补齐
           </button>
@@ -404,11 +409,15 @@
           <span id="kg-scan-text"></span>
         </div>
         <div class="kg-canvas-wrap">
+          <div class="kg-mode" id="kg-mode" hidden>
+            <button class="kg-mode-back" data-action="exit-focus">← 返回全景</button>
+            <span id="kg-mode-text"></span>
+          </div>
           <canvas id="kg-canvas"></canvas>
         </div>
         <div class="kg-detail" id="kg-detail" hidden></div>
         <div class="nb-foot">
-          <span class="nb-hint">同一道题里出现的知识点自动连边 · 点节点看详情</span>
+          <span class="nb-hint">默认只画共现 ≥2 题的关联 · 点节点收拢成星图 · 点连线看两个知识点的关系</span>
           <button class="btn" data-action="clear">清空图谱</button>
         </div>
       </div>

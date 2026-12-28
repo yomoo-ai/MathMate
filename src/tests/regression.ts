@@ -40,6 +40,7 @@ import { loadWrong, recordAttempt, setMastered, importWrongBackup } from '../ui/
 import { kgKey, recordKnowledge, loadKg, getEdge, setEdgeNote } from '../llm/kgStore';
 import { normalizeRelation, buildRelationUserPrompt } from '../llm/kgRelation';
 import { distToSegment, pickEdgeHit } from '../ui/kgEdgeHit';
+import { clusterCenters, clusterSlot, starNeighbors, strongEdges } from '../ui/kgLayout';
 import { validateManifest, sectionAt, printedPageOf, pdfPageOf } from '../textbook/bookStore';
 import { buildKpIndex, lookupKp, resolveKpHit, lookupPoints } from '../textbook/kpMap';
 import { buildIndex, searchBook, rerankBySection } from '../textbook/search';
@@ -747,6 +748,58 @@ function runKgCases(): RowResult[] {
     '两条边叠在一起时用户想要更强的那条；离所有边超过 8px 不能误选',
     hitOverlap?.id === 'strong' && hitNone === null,
     `重叠命中=${hitOverlap?.id ?? 'null'}，阈值外=${String(hitNone)}`,
+  );
+
+  // ---- 降噪规则（纯函数） ----
+  const cc1 = clusterCenters(['三角形']);
+  const cc5 = clusterCenters(['三角形', '四边形', '圆', '函数与图象', '立体几何']);
+  const pts5 = Object.values(cc5);
+  const maxX = Math.max(...pts5.map((p) => Math.abs(p.x)));
+  const maxY = Math.max(...pts5.map((p) => Math.abs(p.y)));
+  const distinctCh = new Set(pts5.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`)).size === 5;
+  add(
+    '图谱布局：章节团中心（单团居中、多团绕圈且不出画布）',
+    '分团后章团重合成一团或飘出画布，都会让图谱又乱又看不全',
+    cc1['三角形'].x === 0 && cc1['三角形'].y === 0 && distinctCh && maxX <= 305 && maxY <= 160,
+    `单团=${JSON.stringify(cc1['三角形'])}，5 团 xMax=${maxX.toFixed(0)} yMax=${maxY.toFixed(0)} 互异=${distinctCh}`,
+  );
+
+  const slots = Array.from({ length: 6 }, (_, i) => clusterSlot(i, 6));
+  const slotKeys = new Set(slots.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`));
+  const slotCenter = clusterSlot(0, 1);
+  const slotMax = Math.max(...slots.map((p) => Math.hypot(p.x, p.y)));
+  add(
+    '图谱布局：团内槽位（互不重叠、单个放正中）',
+    '同团节点挤在同一坐标会叠成一坨；节点数=1 必须在团中心',
+    slotKeys.size === 6 && slotCenter.x === 0 && slotCenter.y === 0 && slotMax <= 95,
+    `6 槽互异=${slotKeys.size === 6}，最远=${slotMax.toFixed(1)}，单点=${JSON.stringify(slotCenter)}`,
+  );
+
+  const se = [{ count: 1 }, { count: 2 }, { count: 3 }, { count: 5 }];
+  add(
+    '图谱降噪：默认只保留共现 ≥2 题的强边',
+    '全部边一起画就是毛线球；默认阈值 2 隐藏只共现 1 次的弱边，阈值 1 恢复全部',
+    strongEdges(se, 2).length === 3 &&
+      strongEdges(se, 3).length === 2 &&
+      strongEdges(se, 1).length === 4 &&
+      strongEdges(se, 2) !== se,
+    `≥2→${strongEdges(se, 2).length}，≥3→${strongEdges(se, 3).length}，≥1→${strongEdges(se, 1).length}`,
+  );
+
+  const snEdges = [
+    { a: 'a', b: 'b', count: 1 },
+    { a: 'c', b: 'a', count: 4 },
+    { a: 'a', b: 'd', count: 3 },
+    { a: 'x', b: 'y', count: 9 },
+    { a: 'e', b: 'a', count: 2 },
+  ];
+  const sn = starNeighbors(snEdges, 'a', 3);
+  const snNone = starNeighbors(snEdges, 'z');
+  add(
+    '图谱星图：邻居按共现次数降序、限流封顶、与中心无关的边不算',
+    '星图每圈只放最强的最多 9 个邻居；顺序错了会把弱关联放到最显眼的位置',
+    sn.length === 3 && sn.map((x) => x.other).join(',') === 'c,d,e' && sn[0].count === 4 && snNone.length === 0,
+    `邻居=${sn.map((x) => x.other + '×' + x.count).join(' ')}，未知中心=${snNone.length}`,
   );
 
   return rows;
