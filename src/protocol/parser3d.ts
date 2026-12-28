@@ -102,6 +102,9 @@ export function parseScene3D(input: string): ParseResult3D {
       ...t.constraints,
       ...(Array.isArray(data.constraints) ? data.constraints : []),
     ];
+    // foldTrapezoid 自带 fold 声明（折痕/折起块/角度与模板坐标一致）。模板优先，
+    // 避免模型再写一份不一致的 fold 把折起动画弄错。
+    if (t.fold !== undefined) data.fold = t.fold;
   }
 
   if (!data.meta || typeof data.meta.title !== 'string') {

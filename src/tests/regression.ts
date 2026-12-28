@@ -840,6 +840,47 @@ function runVariantCases(): RowResult[] {
     cubeOut.variants.map((v) => `size=${JSON.parse(v.sceneJson).template.size}`).join('；'),
   );
 
+  // --- 用例4b：prism / foldTrapezoid（3D 新模板）也能变式 ---
+  const prismOut = generateVariants(
+    JSON.stringify({ meta: { title: '正三棱柱' }, space: '3d', template: { kind: 'prism', sides: 3, size: 2, height: 3 } }),
+    '正三棱柱底面边长=2，高=3，求体积。',
+    2,
+    makeRng([0.8, 0.6, 0.4, 0.9]),
+  );
+  const prismVarOk =
+    prismOut.supported &&
+    prismOut.variants.length === 2 &&
+    prismOut.variants.every((v) => {
+      const sc = JSON.parse(v.sceneJson);
+      return Number(sc.template.size) !== 2 && Number(sc.template.height) !== 3;
+    });
+  add(
+    '变式：prism（3D 模板）底面边长变、体检通过',
+    '第二批 3D 模板也要支持变式：size/height 按同系数缩放后仍满足正棱柱约束',
+    prismVarOk,
+    prismOut.variants.map((v) => `size=${JSON.parse(v.sceneJson).template.size}`).join('；'),
+  );
+
+  const foldTplOut = generateVariants(
+    JSON.stringify({ meta: { title: '翻折' }, space: '3d', template: { kind: 'foldTrapezoid', size: 2, deg: 90 } }),
+    '等腰梯形中 BC=2，沿 BE 折起。',
+    2,
+    makeRng([0.7, 0.9]),
+  );
+  const foldTplOk =
+    foldTplOut.supported &&
+    foldTplOut.variants.length === 2 &&
+    foldTplOut.variants.every((v) => {
+      const sc = JSON.parse(v.sceneJson);
+      return Number(sc.template.size) !== 2 && Number(sc.template.deg) === 90;
+    });
+  add(
+    '变式：foldTrapezoid 尺寸变、折起角保持 90°，体检通过',
+    '翻折题变式只能改 BC 长度，折起角必须保持题设（⊥→90°）',
+    foldTplOk,
+    foldTplOut.variants.map((v) => `size=${JSON.parse(v.sceneJson).template.size},deg=${JSON.parse(v.sceneJson).template.deg}`).join('；'),
+  );
+
   // --- 用例5：题面替换带上下文（°/=/棱长），不误伤裸数字 ---
   const repOut = generateVariants(
     triJson,
@@ -1048,6 +1089,7 @@ export function runAll(): Report {  const rows = [
     ...runGuardCases3D(),
     ...runFoldCases3D(),
     ...runFoldDeriveCases3D(),
+    ...runTemplate3DCases(),
     ...runJsonRepairCases(),
     ...runLearningCases(),
     ...runBankCases(),
@@ -1636,6 +1678,189 @@ function runFoldDeriveCases3D(): RowResult[] {
         '这一条是"护栏本身没退化"的证明：错的图必须报错，不能因为加了提示就放过',
         !!perp,
         perp ? perp.message.slice(0, 80) : '居然没报错',
+      ),
+    );
+  }
+
+  return rows;
+}
+/**
+ * 模板库第二批（3D）：正棱柱 / 正棱锥 / 等腰梯形翻折骨架。
+ * 这一批的目标是让模型不再手写这些高频立体图形的坐标——
+ * 尤其是翻折题：之前手写等腰梯形坐标时经常整张图退化成一条线。
+ */
+function runTemplate3DCases(): RowResult[] {
+  const mk = (name: string, why: string, ok: boolean, actual?: string): RowResult => ({
+    name,
+    why,
+    gate: '模板库关',
+    ok,
+    detail: ok ? '全部通过' : '断言不成立',
+    actualText: actual,
+  });
+  const rows: RowResult[] = [];
+  const H = Math.sqrt(3);
+  const wrap = (template: any, objects: any[] = [], extra: any = {}) =>
+    JSON.stringify({
+      space: '3d',
+      meta: { title: '模板测试' },
+      params: [],
+      objects,
+      template,
+      ...extra,
+    });
+  const p3 = (scene: Scene3D, id: string): number[] | null => {
+    const o = scene.objects.find((x) => x.id === id) as Point3Object | undefined;
+    if (!o || o.at === undefined) return null;
+    const v = evalVec3(o.at, {});
+    return v ? [v[0], v[1], v[2]] : null;
+  };
+
+  // ① foldTrapezoid：坐标由程序算，A₁ 必须正好在 O 正上方 √3
+  {
+    const parsed = parseScene3D(wrap({ kind: 'foldTrapezoid', size: 2 }));
+    const s = parsed.ok ? parsed.scene : null;
+    const a1 = s ? p3(s, 'A1') : null;
+    const want = [0.5, H / 2, H];
+    const d = a1 ? Math.hypot(a1[0] - want[0], a1[1] - want[1], a1[2] - want[2]) : NaN;
+    const o = s ? p3(s, 'O') : null;
+    const f = s ? p3(s, 'F') : null;
+    rows.push(
+      mk(
+        '模板：foldTrapezoid 自动生成翻折骨架，A₁ 落在 O 正上方 √3',
+        '手写坐标时曾整张图退化成一条线；模板必须由程序算，且 A₁ 用 derive fold 而不是手写',
+        !!s &&
+          !!a1 &&
+          d < 5e-3 &&
+          !!o &&
+          !!f &&
+          Math.abs(o[0] - 0.5) < 5e-3 &&
+          Math.abs(f[0] - 2) < 5e-3 &&
+          s.fold?.deg === 90 &&
+          s.fold?.crease?.join(',') === 'B,E',
+        a1 ? `A₁=(${a1.map((v) => v.toFixed(3)).join(', ')})，O=(${o?.map((v) => v.toFixed(2)).join(', ')})，F=(${f?.map((v) => v.toFixed(2)).join(', ')})` : parsed.ok ? '缺 A₁' : parsed.errors.join(' / '),
+      ),
+    );
+  }
+
+  // ② foldTrapezoid：模板 + 模型补 P / 辅助线，必须能过体检
+  {
+    const parsed = parseScene3D(
+      wrap({ kind: 'foldTrapezoid', size: 2 }, [
+        { id: 'P', type: 'point3', label: 'P', derive: { kind: 'section', a: 'A1', b: 'C', t: '1/2' } },
+        { id: 'A1C', type: 'edge3', a: 'A1', b: 'C' },
+        { id: 'OC', type: 'edge3', a: 'O', b: 'C' },
+      ]),
+    );
+    const errs = parsed.ok ? verifyScene3D(parsed.scene).filter((i) => i.level === 'error') : [];
+    const pPos = parsed.ok ? p3(parsed.scene, 'P') : null;
+    rows.push(
+      mk(
+        '模板：foldTrapezoid 可直接被模型追加 P（A₁C 上）和辅助线，体检通过',
+        '模板生成的对象必须能被 objects 里的 derive/edge 引用；模板自带的平行/等长约束也要成立',
+        parsed.ok && errs.length === 0 && !!pPos,
+        parsed.ok ? (errs.length ? errs.map((e) => e.message).join(' | ') : pPos ? `P=(${pPos.map((v) => v.toFixed(3)).join(', ')})` : '缺 P') : parsed.errors.join(' / '),
+      ),
+    );
+  }
+
+  // ③ 模板 id 与模型 objects 撞车必须拒收
+  {
+    const parsed = parseScene3D(
+      wrap({ kind: 'foldTrapezoid', size: 2 }, [{ id: 'A', type: 'point3', at: [0, 0, 0] }]),
+    );
+    const msg = parsed.ok ? '' : parsed.errors.join(' ');
+    rows.push(
+      mk(
+        '模板：foldTrapezoid 与手写对象重名时报错（不静默覆盖）',
+        '模板已经生成了 A/B/C/D/E/A1；模型再写同名点会让坐标来源说不清，必须打回',
+        !parsed.ok && msg.includes('重名'),
+        msg || '居然解析通过了',
+      ),
+    );
+  }
+
+  // ④ prism（正三棱柱）
+  {
+    const parsed = parseScene3D(
+      wrap({ kind: 'prism', sides: 3, size: 2, height: 3 }),
+    );
+    const s = parsed.ok ? parsed.scene : null;
+    const pts = s ? s.objects.filter((o) => o.type === 'point3') : [];
+    const edges = s ? s.objects.filter((o) => o.type === 'edge3') : [];
+    const faces = s ? s.objects.filter((o) => o.type === 'face3') : [];
+    const errs = s ? verifyScene3D(s).filter((i) => i.level === 'error') : [];
+    const a1 = s ? p3(s, 'A1') : null;
+    rows.push(
+      mk(
+        '模板：prism 正三棱柱一次生成 6 顶点 / 9 棱 / 5 面，体检通过',
+        '三棱柱不在旧模板里，是翻折题之外另一类高频手写翻车图形',
+        !!s &&
+          pts.length === 6 &&
+          edges.length === 9 &&
+          faces.length === 5 &&
+          !!a1 &&
+          Math.abs(a1[2] - 3) < 1e-6 &&
+          errs.length === 0,
+        s
+          ? `点 ${pts.length} 棱 ${edges.length} 面 ${faces.length}，A₁ z=${a1?.[2]}，${errs.length ? errs.map((e) => e.message).join(' | ') : '0 error'}`
+          : parsed.ok
+            ? ''
+            : parsed.errors.join(' / '),
+      ),
+    );
+  }
+
+  // ⑤ pyramid（正四棱锥）
+  {
+    const parsed = parseScene3D(wrap({ kind: 'pyramid', sides: 4, size: 2, height: 2 }));
+    const s = parsed.ok ? parsed.scene : null;
+    const pts = s ? s.objects.filter((o) => o.type === 'point3') : [];
+    const edges = s ? s.objects.filter((o) => o.type === 'edge3') : [];
+    const faces = s ? s.objects.filter((o) => o.type === 'face3') : [];
+    const errs = s ? verifyScene3D(s).filter((i) => i.level === 'error') : [];
+    const apex = s ? p3(s, 'P') : null;
+    rows.push(
+      mk(
+        '模板：pyramid 正四棱锥一次生成 5 顶点 / 8 棱 / 5 面，顶点在底面中心正上方，体检通过',
+        '正四棱锥/正三棱锥也要走模板，避免模型把顶点放歪或漏面',
+        !!s &&
+          pts.length === 5 &&
+          edges.length === 8 &&
+          faces.length === 5 &&
+          !!apex &&
+          Math.abs(apex[0]) < 1e-6 &&
+          Math.abs(apex[1]) < 1e-6 &&
+          Math.abs(apex[2] - 2) < 1e-6 &&
+          errs.length === 0,
+        s
+          ? `点 ${pts.length} 棱 ${edges.length} 面 ${faces.length}，P=(${apex?.map((v) => v.toFixed(2)).join(', ')})，${errs.length ? errs.map((e) => e.message).join(' | ') : '0 error'}`
+          : parsed.ok
+            ? ''
+            : parsed.errors.join(' / '),
+      ),
+    );
+  }
+
+  // ⑥ 参数校验：棱数非法 / labels 数量不对 / 折起角越界都要点名报错
+  {
+    const b1 = parseScene3D(wrap({ kind: 'prism', sides: 2 }));
+    const b2 = parseScene3D(wrap({ kind: 'pyramid', sides: 3, labels: { base: ['A', 'B'], apex: 'P' } }));
+    const b3 = parseScene3D(wrap({ kind: 'foldTrapezoid', deg: 190 }));
+    const m1 = b1.ok ? '' : b1.errors.join(' ');
+    const m2 = b2.ok ? '' : b2.errors.join(' ');
+    const m3 = b3.ok ? '' : b3.errors.join(' ');
+    rows.push(
+      mk(
+        '模板：prism/pyramid/foldTrapezoid 参数非法时逐条点名报错',
+        '坏参数不能静默降级成默认值，否则模型写错 kind 字段还以为成功了',
+        !b1.ok &&
+          m1.includes('sides') &&
+          !b2.ok &&
+          m2.includes('labels') &&
+          !b3.ok &&
+          m3.includes('deg'),
+        `prism:${m1} | pyramid:${m2} | foldTrapezoid:${m3}`,
       ),
     );
   }

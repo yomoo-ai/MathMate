@@ -22,6 +22,8 @@
  *    （坐标按定义算出来的），不是编造——体检器照常逐条验算。
  * 4. 坐标是数字（批量 1 不带滑杆参数）；模型自己的 objects 可以引用
  *    模板生成的 id（"from": "A"），后续照常 resolve。
+ * 5. 第二批 3D 模板：prism（正 n 棱柱）、pyramid（正 n 棱锥）、
+ *    foldTrapezoid（等腰梯形沿 BE 翻折骨架，自带 fold 声明）。
  */
 
 /* ------------------------------------------------------------------ */
@@ -40,10 +42,18 @@ export interface TemplateExpand3D {
   errors: string[];
   objects: any[];
   constraints: any[];
+  /** 模板自带的折叠声明（foldTrapezoid 用）：parser 会并入场景，视频据此演折起 */
+  fold?: any;
 }
 
 export const TEMPLATE_KINDS_2D = ['triangle', 'circle'] as const;
-export const TEMPLATE_KINDS_3D = ['cube', 'tetrahedron'] as const;
+export const TEMPLATE_KINDS_3D = [
+  'cube',
+  'tetrahedron',
+  'prism',
+  'pyramid',
+  'foldTrapezoid',
+] as const;
 
 /* ------------------------------------------------------------------ */
 /* 公共小工具                                                           */
@@ -691,6 +701,304 @@ function expandTetrahedron(tpl: any): TemplateExpand3D {
 }
 
 /* ------------------------------------------------------------------ */
+/* 3D 第二批：正 n 棱柱 / 正 n 棱锥 / 等腰梯形翻折骨架                    */
+/* ------------------------------------------------------------------ */
+
+const POLY_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+
+/**
+ * 正 n 边形的底面坐标（重心在原点、外接圆半径由边长反推）。
+ * 起始角取 -90° - 180°/n：n=4 得到轴对齐正方形（四条边水平/竖直），
+ * n=3 得到一条边水平、尖朝上的正三角形——都是教材里最顺眼的方向。
+ */
+function regularBase(n: number, side: number): [number, number][] {
+  const R = side / (2 * Math.sin(Math.PI / n));
+  const start = -Math.PI / 2 - Math.PI / n;
+  const out: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    const a = start + (2 * Math.PI * i) / n;
+    out.push([round3(R * Math.cos(a)), round3(R * Math.sin(a))]);
+  }
+  return out;
+}
+
+/**
+ * 正 n 棱柱模板。模型写法：
+ * {
+ *   "kind": "prism",
+ *   "sides": 3,                     可省，默认 3（三棱柱）；支持 3~8
+ *   "size": 2,                      可省，底面边长，默认 2
+ *   "height": 2,                    可省，高，默认 2
+ *   "labels": { "bottom": ["A","B","C"], "top": ["A1","B1","C1"] }  可省
+ * }
+ * 底面 z=0、顶面 z=height；生成顶点、3n 条棱（底 n + 顶 n + 竖 n）、n+2 个面。
+ * 棱 id = 两端点拼接（"AB"、"AA1"）；面 id = "face" + 顶点拼接（"faceABC"、"faceABB1A1"）。
+ */
+function expandPrism(tpl: any): TemplateExpand3D {
+  const errors: string[] = [];
+  const objects: any[] = [];
+  const constraints: any[] = [];
+
+  const n = tpl.sides === undefined ? 3 : Number(tpl.sides);
+  if (!Number.isInteger(n) || n < 3 || n > 8) {
+    return {
+      errors: ['prism 模板的 sides 必须是 3~8 的整数（默认 3，即三棱柱）'],
+      objects,
+      constraints,
+    };
+  }
+  const s = isFinite(tpl.size) && Number(tpl.size) > 0 ? Number(tpl.size) : 2;
+  const hgt = isFinite(tpl.height) && Number(tpl.height) > 0 ? Number(tpl.height) : 2;
+
+  let bottom: string[] = POLY_LETTERS.slice(0, n);
+  let top: string[] = bottom.map((id) => `${id}1`);
+  if (tpl.labels !== undefined) {
+    const lb = tpl.labels;
+    if (
+      !lb ||
+      typeof lb !== 'object' ||
+      !Array.isArray(lb.bottom) ||
+      !Array.isArray(lb.top) ||
+      lb.bottom.length !== n ||
+      lb.top.length !== n
+    ) {
+      return {
+        errors: [`prism 模板的 labels 需要 bottom / top 两个数组，各 ${n} 个顶点名（sides=${n}）`],
+        objects,
+        constraints,
+      };
+    }
+    bottom = lb.bottom.map(String);
+    top = lb.top.map(String);
+  }
+  const all = [...bottom, ...top];
+  if (new Set(all).size !== 2 * n || all.some((x) => !x.trim())) {
+    return {
+      errors: ['prism 模板的 labels 必须是 2n 个互不相同的非空顶点名'],
+      objects,
+      constraints,
+    };
+  }
+
+  const base = regularBase(n, s);
+  const coords: Record<string, [number, number, number]> = {};
+  for (let i = 0; i < n; i++) {
+    coords[bottom[i]] = [base[i][0], base[i][1], 0];
+    coords[top[i]] = [base[i][0], base[i][1], round3(hgt)];
+  }
+  for (const id of all) {
+    objects.push({
+      type: 'point3',
+      id,
+      label: subLabel(id),
+      at: coords[id],
+    });
+  }
+
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    objects.push({ type: 'edge3', id: `${bottom[i]}${bottom[j]}`, a: bottom[i], b: bottom[j] });
+    objects.push({ type: 'edge3', id: `${top[i]}${top[j]}`, a: top[i], b: top[j] });
+    objects.push({ type: 'edge3', id: `${bottom[i]}${top[i]}`, a: bottom[i], b: top[i] });
+  }
+  const faces: string[][] = [
+    [...bottom],
+    [...top],
+    ...Array.from({ length: n }, (_, i) => {
+      const j = (i + 1) % n;
+      return [bottom[i], bottom[j], top[j], top[i]];
+    }),
+  ];
+  for (const f of faces) {
+    objects.push({ type: 'face3', id: `face${f.join('')}`, points: f, opacity: 0.45 });
+  }
+
+  // 正棱柱的真实性质：底面各边相等、侧棱相等、上下底对应边平行
+  constraints.push({ type: 'equal-length', a: [bottom[0], bottom[1]], b: [bottom[1], bottom[2]] });
+  constraints.push({ type: 'equal-length', a: [bottom[0], top[0]], b: [bottom[1], top[1]] });
+  constraints.push({ type: 'parallel-lines', a: [bottom[0], bottom[1]], b: [top[0], top[1]] });
+
+  return { errors: [], objects, constraints };
+}
+
+/**
+ * 正 n 棱锥模板。模型写法：
+ * {
+ *   "kind": "pyramid",
+ *   "sides": 4,                     可省，默认 4（正四棱锥）；支持 3~8
+ *   "size": 2,                      可省，底面边长，默认 2
+ *   "height": 2,                    可省，高，默认 2
+ *   "labels": { "base": ["A","B","C","D"], "apex": "P" }  可省（也接受长度 n+1 的数组）
+ * }
+ * 底面正 n 边形 z=0、顶点在底面中心正上方 z=height；n+1 个顶点、2n 条棱、n+1 个面。
+ */
+function expandPyramid(tpl: any): TemplateExpand3D {
+  const errors: string[] = [];
+  const objects: any[] = [];
+  const constraints: any[] = [];
+
+  const n = tpl.sides === undefined ? 4 : Number(tpl.sides);
+  if (!Number.isInteger(n) || n < 3 || n > 8) {
+    return {
+      errors: ['pyramid 模板的 sides 必须是 3~8 的整数（默认 4，即正四棱锥）'],
+      objects,
+      constraints,
+    };
+  }
+  const s = isFinite(tpl.size) && Number(tpl.size) > 0 ? Number(tpl.size) : 2;
+  const hgt = isFinite(tpl.height) && Number(tpl.height) > 0 ? Number(tpl.height) : 2;
+
+  let base: string[] = POLY_LETTERS.slice(0, n);
+  let apex = 'P';
+  if (tpl.labels !== undefined) {
+    const lb = tpl.labels;
+    if (Array.isArray(lb) && lb.length === n + 1) {
+      base = lb.slice(0, n).map(String);
+      apex = String(lb[n]);
+    } else if (lb && typeof lb === 'object' && Array.isArray(lb.base) && lb.base.length === n) {
+      base = lb.base.map(String);
+      if (lb.apex !== undefined) {
+        if (typeof lb.apex !== 'string') {
+          return {
+            errors: ['pyramid 模板的 labels.apex 必须是顶点名字符串（如 "P"）'],
+            objects,
+            constraints,
+          };
+        }
+        apex = lb.apex;
+      }
+    } else {
+      return {
+        errors: [
+          `pyramid 模板的 labels 应写 { "base": [${n} 个顶点名], "apex": "P" }（sides=${n}）`,
+        ],
+        objects,
+        constraints,
+      };
+    }
+  }
+  const all = [...base, apex];
+  if (new Set(all).size !== n + 1 || all.some((x) => !x.trim())) {
+    return {
+      errors: ['pyramid 模板的 labels 必须是 n+1 个互不相同的非空顶点名'],
+      objects,
+      constraints,
+    };
+  }
+
+  const pts = regularBase(n, s);
+  for (let i = 0; i < n; i++) {
+    objects.push({
+      type: 'point3',
+      id: base[i],
+      label: subLabel(base[i]),
+      at: [pts[i][0], pts[i][1], 0],
+    });
+  }
+  objects.push({
+    type: 'point3',
+    id: apex,
+    label: subLabel(apex),
+    at: [0, 0, round3(hgt)],
+  });
+
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    objects.push({ type: 'edge3', id: `${base[i]}${base[j]}`, a: base[i], b: base[j] });
+    objects.push({ type: 'edge3', id: `${apex}${base[i]}`, a: apex, b: base[i] });
+  }
+  const faces: string[][] = [
+    [...base],
+    ...Array.from({ length: n }, (_, i) => [apex, base[i], base[(i + 1) % n]]),
+  ];
+  for (const f of faces) {
+    objects.push({ type: 'face3', id: `face${f.join('')}`, points: f, opacity: 0.45 });
+  }
+
+  constraints.push({ type: 'equal-length', a: [base[0], base[1]], b: [base[1], base[2]] });
+  constraints.push({ type: 'equal-length', a: [apex, base[0]], b: [apex, base[1]] });
+
+  return { errors: [], objects, constraints };
+}
+
+/**
+ * 等腰梯形沿 BE 翻折骨架（经典「翻折题」模板）。几何条件固定为
+ * 等腰梯形 ABCD：BC ∥ AD、BC = AD/2、∠A = 60°、E 为 AD 中点，
+ * 将 △ABE 沿 BE 折起到 △A₁BE（默认折起角 90°，即平面 A₁BE ⊥ 平面 BCDE）。
+ *
+ * 模型写法：
+ * {
+ *   "kind": "foldTrapezoid",
+ *   "size": 2,           可省，BC 长（默认 2；此时 AD=4、梯形高=√3）
+ *   "deg": 90,           可省，折起角，默认 90
+ *   "midpoints": true    可省，默认 true：顺带生成 O（BE 中点）、F（DE 中点）
+ * }
+ * 固定 id：A（隐藏的折前点）、B、C、D、E、A₁(即 "A1")、O、F。
+ * 已生成棱：BC、CD、DE、EB、A1B、A1E；面：faceBCDE、faceA1BE；并自带 fold 声明。
+ * 模型不要再定义这些对象，只引用它们；P 等点用 derive（section 等）补。
+ */
+function expandFoldTrapezoid(tpl: any): TemplateExpand3D {
+  const errors: string[] = [];
+  const objects: any[] = [];
+  const constraints: any[] = [];
+
+  const s = isFinite(tpl.size) && Number(tpl.size) > 0 ? Number(tpl.size) : 2;
+  const dval = tpl.deg === undefined ? 90 : Number(tpl.deg);
+  if (!isFinite(dval) || dval <= 0 || dval >= 180) {
+    return {
+      errors: ['foldTrapezoid 模板的 deg 必须是 0~180 之间的数字（度），默认 90'],
+      objects,
+      constraints,
+    };
+  }
+  const withMid = tpl.midpoints !== false;
+  // 梯形高 = (AD − BC)/2 × tan60° = (s/2)·√3
+  const h = round3((s * Math.sqrt(3)) / 2);
+
+  objects.push({
+    type: 'point3',
+    id: 'A',
+    label: 'A',
+    at: [round3(-s / 2), h, 0],
+    hidden: true, // 折前位置不画，图上只出现折后的 A₁
+  });
+  objects.push({ type: 'point3', id: 'B', label: 'B', at: [0, 0, 0] });
+  objects.push({ type: 'point3', id: 'C', label: 'C', at: [round3(s), 0, 0] });
+  objects.push({ type: 'point3', id: 'D', label: 'D', at: [round3((3 * s) / 2), h, 0] });
+  objects.push({ type: 'point3', id: 'E', label: 'E', at: [round3(s / 2), h, 0] });
+  objects.push({
+    type: 'point3',
+    id: 'A1',
+    label: 'A₁',
+    derive: { kind: 'fold', of: 'A', crease: ['B', 'E'], deg: dval },
+  });
+  if (withMid) {
+    objects.push({ type: 'point3', id: 'O', label: 'O', derive: { kind: 'midpoint', a: 'B', b: 'E' } });
+    objects.push({ type: 'point3', id: 'F', label: 'F', derive: { kind: 'midpoint', a: 'D', b: 'E' } });
+  }
+
+  const edges: [string, string][] = [
+    ['B', 'C'],
+    ['C', 'D'],
+    ['D', 'E'],
+    ['E', 'B'],
+    ['A1', 'B'],
+    ['A1', 'E'],
+  ];
+  for (const [a, b] of edges) objects.push({ type: 'edge3', id: `${a}${b}`, a, b });
+  objects.push({ type: 'face3', id: 'faceBCDE', points: ['B', 'C', 'D', 'E'], opacity: 0.3 });
+  objects.push({ type: 'face3', id: 'faceA1BE', points: ['A1', 'B', 'E'], opacity: 0.45 });
+
+  // 模板坐标按定义算出来，因此这些题面条件天然成立，交给体检器复核
+  constraints.push({ type: 'parallel-lines', a: ['B', 'C'], b: ['A', 'D'] });
+  constraints.push({ type: 'equal-length', a: ['A', 'E'], b: ['E', 'D'] });
+  constraints.push({ type: 'equal-length', a: ['A', 'B'], b: ['B', 'E'] });
+
+  const fold = { crease: ['B', 'E'], moving: ['A1', 'B', 'E'], deg: dval };
+  return { errors: [], objects, constraints, fold };
+}
+
+/* ------------------------------------------------------------------ */
 /* 对外入口                                                             */
 /* ------------------------------------------------------------------ */
 
@@ -706,7 +1014,7 @@ export function expandTemplate2D(tpl: any, modelObjects: any[]): TemplateExpand2
     return {
       ...empty,
       errors: [
-        `template.kind 未知 "${tpl.kind}"，2D 可选：${TEMPLATE_KINDS_2D.join(' / ')}；立体几何用 3D 模板（cube / tetrahedron）`,
+        `template.kind 未知 "${tpl.kind}"，2D 可选：${TEMPLATE_KINDS_2D.join(' / ')}；立体几何用 3D 模板（${TEMPLATE_KINDS_3D.join(' / ')}）`,
       ],
     };
   }
@@ -735,6 +1043,9 @@ export function expandTemplate3D(tpl: any, modelObjects: any[]): TemplateExpand3
   let result: TemplateExpand3D;
   if (tpl.kind === 'cube') result = expandCube(tpl);
   else if (tpl.kind === 'tetrahedron') result = expandTetrahedron(tpl);
+  else if (tpl.kind === 'prism') result = expandPrism(tpl);
+  else if (tpl.kind === 'pyramid') result = expandPyramid(tpl);
+  else if (tpl.kind === 'foldTrapezoid') result = expandFoldTrapezoid(tpl);
   else {
     return {
       ...empty,

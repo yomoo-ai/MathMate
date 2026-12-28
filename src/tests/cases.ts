@@ -1887,19 +1887,19 @@ export const CASES_3D: TestCase3D[] = [
     expect: { kind: 'pass', readouts: { SA: '2.00', 'S△ABC': '1.73', SG: '1.63' } },
   },
   {
-    name: '【应拦】3D 模板：未知 kind（prism 不存在）',
+    name: '【应拦】3D 模板：未知 kind（楔形体 wedge 不存在）',
     why:
-      '模板 kinds 是白名单，写 "prism"（暂未实现）必须报出可选值让模型改，' +
-      '不能静默忽略然后让模型以为棱柱生成成功了。',
+      '模板 kinds 是白名单，写 "wedge"（未实现）必须报出可选值让模型改，' +
+      '不能静默忽略然后让模型以为楔形体生成成功了。',
     gate: '格式关',
     scene: {
       space: '3d',
       meta: { title: '未知模板' },
       params: [],
-      template: { kind: 'prism', size: 2 },
+      template: { kind: 'wedge', size: 2 },
       objects: [],
     },
-    expect: { kind: 'fail', match: 'cube / tetrahedron' },
+    expect: { kind: 'fail', match: 'cube / tetrahedron / prism / pyramid / foldTrapezoid' },
   },
   {
     name: '【应拦】3D 模板：objects 里重复定义模板顶点',

@@ -169,6 +169,29 @@ function perturb(tpl: any, rng: Rng): { tpl: any; reps: NumRep[] } | null {
       t.size = newS;
       reps.push({ label: '棱长', from: oldS, to: newS, isAngle: false });
     }
+  } else if (t.kind === 'prism' || t.kind === 'pyramid') {
+    // 底面边长和高按同一系数缩放（相似变换），正棱柱/正棱锥的等长、平行关系都保持
+    for (const field of ['size', 'height'] as const) {
+      if (isFinite(t[field]) && Number(t[field]) > 0) {
+        const oldV = Number(t[field]);
+        const newV = Math.round(oldV * k * 10) / 10;
+        t[field] = newV;
+        reps.push({
+          label: field === 'size' ? '底面边长' : '高',
+          from: oldV,
+          to: newV,
+          isAngle: false,
+        });
+      }
+    }
+  } else if (t.kind === 'foldTrapezoid') {
+    // 只改尺寸（BC），折起角保持原值（题目写的是平面⊥平面，就是 90°）
+    if (isFinite(t.size) && Number(t.size) > 0) {
+      const oldS = Number(t.size);
+      const newS = Math.round(oldS * k * 10) / 10;
+      t.size = newS;
+      reps.push({ label: 'BC', from: oldS, to: newS, isAngle: false });
+    }
   } else {
     return null; // 未知 kind
   }

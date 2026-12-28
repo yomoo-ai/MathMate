@@ -11,6 +11,8 @@
  *      漏一个面，那条棱就被判成"自由棱"，走射线法，大概率画错虚实。
  *   ② **顶点必须"按公式搭"，不许目测坐标** —— 尤其是 z。
  *      模型最爱输出一堆 (x, y, 0)，渲染出来是一张平面图。
+ *   ③ **高频立体图形优先走 template** —— cube/tetrahedron/prism/pyramid/foldTrapezoid，
+ *      坐标由程序算；等腰梯形翻折题（foldTrapezoid）曾因手写坐标退化成一条线。
  */
 
 /**
@@ -186,6 +188,17 @@ radius 是一段数字或表达式（"r"、"a/2"），**不是坐标**。
 
 【翻折题（折起）：坐标写展开态，折后点让程序算】
 
+【先看模板】如果题目是「等腰梯形 ABCD，BC ∥ AD，BC = AD/2，∠A = 60°，E 为 AD 中点，
+将 △ABE 沿 BE 折起到 △A₁BE 的位置，O、F 分别为 BE、DE 的中点」这一类**等腰梯形沿 BE 翻折**，
+**必须先用 foldTrapezoid 模板**，不要自己写 A/B/C/D/E 的坐标：
+  "template": { "kind": "foldTrapezoid", "size": 2, "deg": 90, "midpoints": true }
+  - size = BC 长（默认 2，此时 AD=4、高=√3）；deg = 折起角（平面 A₁BE ⊥ 平面 BCDE 时写 90）；midpoints 默认 true。
+  - 模板已经生成：A（hidden 的折前点）、B、C、D、E、A₁（id 是 "A1"）、O（BE 中点）、F（DE 中点），
+    棱 BC / CD / DE / EB / A1B / A1E，面 faceBCDE / faceA1BE，以及 fold 声明（视频会自动演折起）。
+  - **这些 id 不要在 objects 里重复定义**。题目要的点 P（如 A₁C 上）用 derive（section 等）补，
+    辅助线（A₁C、OC、OF、A₁F、A₁O 等）照常写成 edge3 引用模板 id。
+  - 模板不适用时（别的平面图形翻折），再按下面三步手写：
+
 第一步：按**没折之前**的平面图画全部顶点。这一步就是 2D 梯形/三角形，照题干画准：
   {"type":"point3","id":"A","at":"-1, 1.732, 0","hidden":true}
   {"type":"point3","id":"B","at":"0, 0, 0"}
@@ -212,8 +225,9 @@ radius 是一段数字或表达式（"r"、"a/2"），**不是坐标**。
 - 不要同时用 section3：点一动，截面就得重算，折起动画会被停用；
 - 不要同时用圆柱/圆锥/球：同理，曲面体的轮廓每帧按视角重算，点一动就画歪。
 
-【图形模板·优先使用】如果立体图形是下面两种，**必须用 template**，不要手写 8 个顶点——
-手写正方体顶点是最容易翻车的地方（8 个 z 忘了给、两个顶点写重了），模板的坐标由程序算，第一次就全对：
+【图形模板·优先使用】如果立体图形属于下面几类，**必须用 template**，不要手写顶点——
+手写顶点是最容易翻车的地方（z 忘了给、两个顶点写重了、底面坐标算歪了），
+模板的坐标由程序算，第一次就全对：
 
 ① 正方体 / 长方体：
   "template": { "kind": "cube", "size": 2, "labels": { "bottom": ["A","B","C","D"], "top": ["A1","B1","C1","D1"] } }
@@ -226,8 +240,27 @@ radius 是一段数字或表达式（"r"、"a/2"），**不是坐标**。
   "template": { "kind": "tetrahedron", "size": 2, "labels": ["A","B","C","S"] }
   labels 可省（底面 A/B/C、顶点 S）；六条棱全等、底面正三角形都由程序保证，棱/面 id 规则同上。
 
-③ 其他立体图形（棱锥、棱柱、复合体）照旧手写坐标 + 下方配方；拿不准模板字段就宁可不用 template，
-   不要猜字段名。
+③ 正 n 棱柱（三棱柱、四棱柱、六棱柱……）：
+  "template": { "kind": "prism", "sides": 3, "size": 2, "height": 3,
+                "labels": { "bottom": ["A","B","C"], "top": ["A1","B1","C1"] } }
+  sides 默认 3（3~8）；size 为底面边长（默认 2）；height 为高（默认 2）；labels 可省。
+  程序生成 n 个底面点（z=0）+ n 个上层点（z=height）、底/顶各 n 条棱 + n 条竖棱、n+2 个面。
+  棱 id 仍是两端点拼接（"AB"、"AA1"），面 id "faceABC" / "faceABB1A1" 等。
+  斜棱柱 / 非正棱柱不属于这类，照旧手写坐标 + 下方配方⑤。
+
+④ 正 n 棱锥（正三棱锥、正四棱锥……）：
+  "template": { "kind": "pyramid", "sides": 4, "size": 2, "height": 2,
+                "labels": { "base": ["A","B","C","D"], "apex": "P" } }
+  sides 默认 4（3~8）；size 为底面边长（默认 2）；height 为高（默认 2）；labels 可省（默认底面 A/B/…、顶点 P）。
+  底面正 n 边形 z=0、顶点在底面中心正上方 z=height；顶点、2n 条棱、n+1 个面一次生成。
+  棱 id "PA" / "AB"，面 id "facePAB" / "faceABCD"。
+
+⑤ 等腰梯形沿 BE 翻折（经典翻折题骨架，规则见上方【翻折题】）：
+  "template": { "kind": "foldTrapezoid", "size": 2, "deg": 90, "midpoints": true }
+  固定生成 A（hidden）、B、C、D、E、A1、O、F 以及棱/面/fold 声明；不要再手写这些对象。
+
+⑥ 其他立体图形（斜棱柱、棱台、复合体等）照旧手写坐标 + 下方配方；拿不准模板字段就宁可不用 template，
+   不要猜字段名（模板字段写错会直接被打回）。
 
 【假设点：存在性问题的 P 可以不画】
 "是否存在点 P，使得……"这种点，如果题目还没定出位置，正文里提它没关系，
